@@ -33,10 +33,12 @@ export const SERVER_PROVIDERS: ServerProvider[] = [
   { name: 'Austin', cluster: 'austin', tier: 3, hoster: 'Geffe Hoster' },
   { name: 'Reno', cluster: 'reno', tier: 3, hoster: 'Cloudflare Edge' },
   { name: 'Oakland', cluster: 'oakland', tier: 3, hoster: 'Cloudflare Edge' },
+  { name: 'Vegas', cluster: 'vegas', tier: 3, hoster: 'WarmSquare CDN' },
 
   // Tier 4: International dubbed servers
   { name: 'Paris', cluster: 'paris', tier: 4, hoster: 'French Dub' },
   { name: 'Munich', cluster: 'munich', tier: 4, hoster: 'German Dub' },
+  { name: 'Berlin', cluster: 'berlin', tier: 4, hoster: 'German Dub' },
   { name: 'Cancun', cluster: 'cancun', tier: 4, hoster: 'Spanish Dub' },
   { name: 'Delhi', cluster: 'delhi', tier: 4, hoster: 'Hindi Dub' },
 ];
