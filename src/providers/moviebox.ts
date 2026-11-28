@@ -1,6 +1,17 @@
 import { fetchUpstream } from '../upstream';
-import { IStreamProvider, MediaTarget, ResolvedMetadata, StremioStream } from '../types';
-import { createProxiedHlsUrl, formatStreamDetails, buildStreamCard } from './base';
+import {
+  IStreamProvider,
+  MediaTarget,
+  ProviderStreamOptions,
+  ResolvedMetadata,
+  StremioStream,
+} from '../types';
+import {
+  createProxiedHlsUrl,
+  formatStreamDetails,
+  buildAioFilename,
+  buildStreamCard,
+} from './base';
 
 interface MovieBoxSource {
   provider?: string;
@@ -20,11 +31,13 @@ export class MovieBoxProvider implements IStreamProvider {
     target: MediaTarget,
     meta: ResolvedMetadata,
     baseUrl: string,
-    accessKey?: string
+    accessKey?: string,
+    options?: ProviderStreamOptions
   ): Promise<StremioStream[]> {
     if (!meta.tmdbId) return [];
 
     const isMovie = target.type === 'movie';
+    const rawMode = Boolean(options?.rawMode);
     let apiUrl = `https://themoviebox.uk/api/resolve?id=${meta.tmdbId}&type=${isMovie ? 'movie' : 'tv'}`;
     if (!isMovie) {
       apiUrl += `&s=${target.season || 1}&e=${target.episode || 1}`;
@@ -74,9 +87,10 @@ export class MovieBoxProvider implements IStreamProvider {
         }
 
         const isHls = directUrl.includes('.m3u8') || item.type?.toLowerCase() === 'hls';
-        const streamUrl = isHls
-          ? createProxiedHlsUrl(directUrl, baseUrl, { referer: neededReferer, accessKey })
-          : directUrl;
+        const streamUrl =
+          isHls && !rawMode
+            ? createProxiedHlsUrl(directUrl, baseUrl, { referer: neededReferer, accessKey })
+            : directUrl;
 
         const subProvider = item.provider || 'Vidrock';
         const serverName = item.server || 'Direct';
@@ -90,11 +104,30 @@ export class MovieBoxProvider implements IStreamProvider {
           audioOverride: item.language,
         });
 
+        const filename = buildAioFilename({
+          meta,
+          target,
+          details,
+          providerTag: 'MovieBox',
+          serverName: `${subProvider}-${serverName}`,
+          extension: isHls ? 'm3u8' : 'mp4',
+        });
+
         const stream = buildStreamCard({
           addonName: 'MovieBox',
           title: details.title,
           streamUrl,
           bingeGroup: isMovie ? undefined : `moviebox-${subProvider.toLowerCase()}-${meta.tmdbId}`,
+          filename,
+          videoSize: details.videoSizeBytes,
+          ...(neededReferer
+            ? {
+                requestHeaders: {
+                  Referer: neededReferer,
+                  Origin: 'https://vidrock.to',
+                },
+              }
+            : {}),
         });
 
         rankedStreams.push({ stream, score: details.score });

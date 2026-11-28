@@ -1,4 +1,10 @@
-import { IStreamProvider, MediaTarget, ResolvedMetadata, StremioStream } from '../types';
+import {
+  IStreamProvider,
+  MediaTarget,
+  ProviderStreamOptions,
+  ResolvedMetadata,
+  StremioStream,
+} from '../types';
 import { resolveMetadata } from '../metadata';
 import { fetchUpstream } from '../upstream';
 import { MovyProvider } from './movy';
@@ -91,7 +97,8 @@ export class ProviderManager {
     target: MediaTarget,
     baseUrl: string,
     accessKey?: string,
-    providerFilter?: string
+    providerFilter?: string,
+    options?: ProviderStreamOptions
   ): Promise<StremioStream[]> {
     // 1. Resolve metadata once
     const meta: ResolvedMetadata | null = await resolveMetadata(target);
@@ -108,7 +115,7 @@ export class ProviderManager {
       try {
         console.log(`[ProviderManager] Querying single provider "${provider.name}" for "${meta.title}"...`);
         return await withTimeout(
-          provider.getStreams(target, meta, baseUrl, accessKey),
+          provider.getStreams(target, meta, baseUrl, accessKey, options),
           10000,
           [],
           provider.name
@@ -125,14 +132,14 @@ export class ProviderManager {
     // 2. Query primary (Movy) and all secondary providers concurrently
     const [primaryResult, ...secondaryResults] = await Promise.allSettled([
       withTimeout(
-        this.primaryProvider.getStreams(target, meta, baseUrl, accessKey),
+        this.primaryProvider.getStreams(target, meta, baseUrl, accessKey, options),
         PROVIDER_TIMEOUT_MS,
         [],
         this.primaryProvider.name
       ),
       ...this.secondaryProviders.map((p) =>
         withTimeout(
-          p.getStreams(target, meta, baseUrl, accessKey),
+          p.getStreams(target, meta, baseUrl, accessKey, options),
           PROVIDER_TIMEOUT_MS,
           [],
           p.name

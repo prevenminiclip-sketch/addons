@@ -1,6 +1,17 @@
 import { fetchUpstream } from '../upstream';
-import { IStreamProvider, MediaTarget, ResolvedMetadata, StremioStream } from '../types';
-import { createProxiedHlsUrl, formatStreamDetails, buildStreamCard } from './base';
+import {
+  IStreamProvider,
+  MediaTarget,
+  ProviderStreamOptions,
+  ResolvedMetadata,
+  StremioStream,
+} from '../types';
+import {
+  createProxiedHlsUrl,
+  formatStreamDetails,
+  buildAioFilename,
+  buildStreamCard,
+} from './base';
 
 const BACKENDS = [
   'https://api.framextv.tech',
@@ -22,11 +33,13 @@ export class HexaProvider implements IStreamProvider {
     target: MediaTarget,
     meta: ResolvedMetadata,
     baseUrl: string,
-    accessKey?: string
+    accessKey?: string,
+    options?: ProviderStreamOptions
   ): Promise<StremioStream[]> {
     if (!meta.tmdbId) return [];
 
     const isMovie = target.type === 'movie';
+    const rawMode = Boolean(options?.rawMode);
     let query = `type=${isMovie ? 'movie' : 'tv'}&id=${meta.tmdbId}&provider=royal_champion&codecs=hevc`;
     if (!isMovie) {
       query += `&season=${target.season || 1}&episode=${target.episode || 1}`;
@@ -70,25 +83,48 @@ export class HexaProvider implements IStreamProvider {
       const isAlpha = rawUrl.includes('fuckme.dragonballzfans.xyz') || serverName.includes('Alpha');
       const neededReferer = isAlpha ? 'https://hexa.su/' : undefined;
 
-      const proxiedUrl = createProxiedHlsUrl(rawUrl, baseUrl, {
-        referer: neededReferer,
-        accessKey,
-      });
+      const streamUrl = rawMode
+        ? rawUrl
+        : createProxiedHlsUrl(rawUrl, baseUrl, {
+            referer: neededReferer,
+            accessKey,
+          });
 
+      const cleanServer = serverName.replace(/Royal Champion I\s*·\s*/i, '');
       const details = formatStreamDetails({
         resolutionRaw: isAlpha ? '4k' : 'auto',
         isMovie,
         hoster: 'Hexa Direct CDN',
-        serverName: serverName.replace(/Royal Champion I\s*·\s*/i, ''),
+        serverName: cleanServer,
         audioOverride: isAlpha ? 'Dolby Atmos / 5.1' : '5.1 / AAC',
+      });
+
+      const filename = buildAioFilename({
+        meta,
+        target,
+        details,
+        providerTag: 'Hexa',
+        serverName: cleanServer,
+        extension: 'm3u8',
       });
 
       streams.push(
         buildStreamCard({
           addonName: 'Hexa',
           title: details.title,
-          streamUrl: proxiedUrl,
+          streamUrl,
           bingeGroup: isMovie ? undefined : `hexa-${meta.tmdbId}-${target.season}`,
+          filename,
+          videoSize: details.videoSizeBytes,
+          ...(neededReferer
+            ? {
+                requestHeaders: {
+                  Referer: neededReferer,
+                  Origin: 'https://hexa.su',
+                  'User-Agent': headers['User-Agent'],
+                },
+              }
+            : {}),
         })
       );
     }

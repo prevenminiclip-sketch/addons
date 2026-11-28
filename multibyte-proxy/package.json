@@ -1,0 +1,29 @@
+{
+  "name": "multibyte-proxy",
+  "version": "1.0.0",
+  "description": "Standalone MediaFlow-compatible Multi-Connection Byte-Range & HLS Accelerator Proxy for AIOStreams (Premiumize, Easynews, Movy)",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "tsc -w",
+    "test": "tsc && node dist/test.js"
+  },
+  "keywords": [
+    "stremio",
+    "aiostreams",
+    "mediaflow",
+    "proxy",
+    "byte-range",
+    "multi-connection",
+    "premiumize",
+    "easynews",
+    "movy",
+    "hls"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.3.3"
+  }
+}

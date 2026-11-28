@@ -8,8 +8,29 @@ import { renderDiagnosticsHtml } from './diagnostics-ui';
 
 const PORT = parseInt(process.env.PORT || '7000', 10);
 const ACCESS_KEY = (process.env.ACCESS_KEY || '').trim();
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
 const providerManager = new ProviderManager();
 const accelerator = new HlsAccelerator();
+
+function resolveBaseUrl(req: http.IncomingMessage): string {
+  const keyPrefix = ACCESS_KEY ? `/${ACCESS_KEY}` : '';
+  const rawHost = ((req.headers['x-forwarded-host'] as string) || req.headers.host || `localhost:${PORT}`)
+    .split(',')[0]
+    .trim();
+  const isInternalHost =
+    rawHost.startsWith('127.0.0.1') ||
+    rawHost.startsWith('localhost') ||
+    rawHost.startsWith('movy-stremio-addon');
+
+  if (PUBLIC_BASE_URL && isInternalHost) {
+    return `${PUBLIC_BASE_URL}${keyPrefix}`;
+  }
+
+  const proto =
+    ((req.headers['x-forwarded-proto'] as string) || '').split(',')[0].trim() ||
+    ((req.socket as any).encrypted ? 'https' : 'http');
+  return `${proto}://${rawHost}${keyPrefix}`;
+}
 
 interface AddonManifest {
   id: string;
@@ -153,6 +174,13 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // Check for optional /raw/ prefix (emits raw upstream URLs + proxyHeaders for AIOStreams + Multibyte Proxy)
+  let rawMode = parsedUrl.searchParams.get('raw') === '1' || parsedUrl.searchParams.get('raw') === 'true';
+  if (cleanSegments.length > 0 && cleanSegments[0].toLowerCase() === 'raw') {
+    rawMode = true;
+    cleanSegments.shift();
+  }
+
   // Identify modular provider prefix: 'movy', 'hexa', 'moviebox', 'rivestream', 'all', 'stremio'
   let providerFilter = 'all';
   const KNOWN_PROVIDERS = ['movy', 'hexa', 'moviebox', 'rivestream', 'all'];
@@ -178,22 +206,26 @@ const server = http.createServer(async (req, res) => {
 
   // Root or health check
   if (normalizedPath === '/' || normalizedPath === '/health') {
-    const proto = (req.headers['x-forwarded-proto'] as string) || ((req.socket as any).encrypted ? 'https' : 'http');
-    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || `localhost:${PORT}`;
-    const keyPrefix = ACCESS_KEY ? `/${ACCESS_KEY}` : '';
-    const base = `${proto}://${host}${keyPrefix}`;
+    const base = resolveBaseUrl(req);
+    const localBase = `http://127.0.0.1:${PORT}${ACCESS_KEY ? `/${ACCESS_KEY}` : ''}`;
 
     return sendJson(res, 200, {
       status: 'ok',
       service: 'Movy Modular Stremio Addon Server',
-      version: '1.2.1',
-      description: 'Individual providers as separate Stremio tabs or All-in-One combined',
+      version: '1.3.0',
+      description: 'Individual providers as separate Stremio tabs or AIOStreams Custom Addon sources',
       stremioTabs: {
         movy: `${base}/movy/manifest.json`,
         hexa: `${base}/hexa/manifest.json`,
         moviebox: `${base}/moviebox/manifest.json`,
         rivestream: `${base}/rivestream/manifest.json`,
         allCombined: `${base}/manifest.json`,
+      },
+      aiostreamsCustomAddons: {
+        movyRawInternal: `${localBase}/raw/movy/manifest.json`,
+        allRawInternal: `${localBase}/raw/manifest.json`,
+        movyProxiedInternal: `${localBase}/movy/manifest.json`,
+        movyRawPublic: `${base}/raw/movy/manifest.json`,
       },
       diagnosticsDashboard: `${base}/debug`,
       authenticated: !!ACCESS_KEY,
@@ -202,7 +234,16 @@ const server = http.createServer(async (req, res) => {
 
   // Stremio Addon Manifest
   if (normalizedPath === '/manifest.json') {
-    const manifest = MANIFESTS[providerFilter] || MANIFESTS.all;
+    const baseManifest = MANIFESTS[providerFilter] || MANIFESTS.all;
+    const manifest = rawMode
+      ? {
+          ...baseManifest,
+          id: `${baseManifest.id}.raw`,
+          version: '1.3.0',
+          name: `${baseManifest.name} (AIOStreams)`,
+          description: `${baseManifest.description} — Raw upstream streams optimized for AIOStreams + Multibyte Proxy`,
+        }
+      : { ...baseManifest, version: '1.3.0' };
     return sendJson(res, 200, manifest);
   }
 
@@ -213,10 +254,7 @@ const server = http.createServer(async (req, res) => {
     normalizedPath === '/debug/probe' ||
     normalizedPath === '/probe'
   ) {
-    const proto = (req.headers['x-forwarded-proto'] as string) || ((req.socket as any).encrypted ? 'https' : 'http');
-    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || `localhost:${PORT}`;
-    const keyPrefix = ACCESS_KEY ? `/${ACCESS_KEY}` : '';
-    const baseUrl = `${proto}://${host}${keyPrefix}`;
+    const baseUrl = resolveBaseUrl(req);
 
     const testId = parsedUrl.searchParams.get('id') || 'tt1375666';
     const testType = (parsedUrl.searchParams.get('type') || (testId.includes(':') ? 'series' : 'movie')) as 'movie' | 'series';
@@ -346,10 +384,7 @@ const server = http.createServer(async (req, res) => {
 
       if (checkM3u8) {
         const text = await upstreamRes.text();
-        const proto = (req.headers['x-forwarded-proto'] as string) || ((req.socket as any).encrypted ? 'https' : 'http');
-        const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || `localhost:${PORT}`;
-        const keyPrefix = ACCESS_KEY ? `/${ACCESS_KEY}` : '';
-        const proxyBase = `${proto}://${host}${keyPrefix}`;
+        const proxyBase = resolveBaseUrl(req);
         const keyQuery = ACCESS_KEY ? `&k=${encodeURIComponent(ACCESS_KEY)}` : '';
         const refQuery = rawRef ? `&ref=${encodeURIComponent(rawRef)}` : '';
 
@@ -500,15 +535,12 @@ const server = http.createServer(async (req, res) => {
     const rawId = decodeURIComponent(streamMatch[2]);
 
     try {
-      console.log(`[Stream Request] Provider: ${providerFilter}, Type: ${type}, ID: ${rawId}`);
-      const proto = (req.headers['x-forwarded-proto'] as string) || ((req.socket as any).encrypted ? 'https' : 'http');
-      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || `localhost:${PORT}`;
-      const keyPrefix = ACCESS_KEY ? `/${ACCESS_KEY}` : '';
-      const baseUrl = `${proto}://${host}${keyPrefix}`;
+      console.log(`[Stream Request] Provider: ${providerFilter}, Raw: ${rawMode}, Type: ${type}, ID: ${rawId}`);
+      const baseUrl = resolveBaseUrl(req);
 
       const target = parseStremioId(type, rawId);
-      const streams = await providerManager.getStreams(target, baseUrl, ACCESS_KEY, providerFilter);
-      console.log(`[Stream Response] Returning total ${streams.length} stream(s) for ${rawId} (Provider: ${providerFilter})`);
+      const streams = await providerManager.getStreams(target, baseUrl, ACCESS_KEY, providerFilter, { rawMode });
+      console.log(`[Stream Response] Returning total ${streams.length} stream(s) for ${rawId} (Provider: ${providerFilter}, Raw: ${rawMode})`);
       return sendJson(res, 200, { streams });
     } catch (err: any) {
       console.error(`[Stream Error] ${rawId} (${providerFilter}):`, err);
@@ -520,6 +552,10 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: 'Not Found' });
 });
 
+// Prevent Node 20 default 5-minute requestTimeout from dropping long video streams
+server.requestTimeout = 0;
+server.headersTimeout = 60000;
+
 server.listen(PORT, '0.0.0.0', () => {
   const keyPrefix = ACCESS_KEY ? `/${ACCESS_KEY}` : '';
   console.log(`====================================================`);
@@ -529,16 +565,22 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`   - Hexa (4K):  http://localhost:${PORT}${keyPrefix}/hexa/manifest.json`);
   console.log(`   - MovieBox:   http://localhost:${PORT}${keyPrefix}/moviebox/manifest.json`);
   console.log(`   - Rivestream: http://localhost:${PORT}${keyPrefix}/rivestream/manifest.json`);
+  console.log(`🧩 AIOStreams Custom Addon (Raw Mode -> Multibyte Proxy):`);
+  console.log(`   - Movy Raw:   http://127.0.0.1:${PORT}${keyPrefix}/raw/movy/manifest.json`);
+  console.log(`   - All Raw:    http://127.0.0.1:${PORT}${keyPrefix}/raw/manifest.json`);
   console.log(`⚡ Combined Addon (All Providers in one tab):`);
   console.log(`   - All-in-One: http://localhost:${PORT}${keyPrefix}/manifest.json`);
   console.log(`📊 Diagnostics Dashboard & Stream Prober:`);
   console.log(`   - Web / JSON: http://localhost:${PORT}${keyPrefix}/debug`);
   console.log(`⚡ HLS Multi-Stream Accelerator: Active`);
+  if (PUBLIC_BASE_URL) {
+    console.log(`🌐 Public Base URL: ${PUBLIC_BASE_URL}`);
+  }
   if (ACCESS_KEY) {
-    console.log(`🔒 Secret Access Token: Enabled (${ACCESS_KEY})`);
+    console.log(`🔒 Secret Access Token: Enabled`);
   } else {
     console.log(`🔓 Secret Access Token: Disabled (Public mode)`);
   }
-  console.log(`🔗 Ready to connect into Stremio`);
+  console.log(`🔗 Ready to connect into Stremio / AIOStreams`);
   console.log(`====================================================`);
 });

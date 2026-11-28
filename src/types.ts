@@ -16,14 +16,21 @@ export interface ResolvedMetadata {
 export interface StremioStream {
   name: string;
   title: string;
+  description?: string;
   url: string;
   behaviorHints?: {
     notWebReady?: boolean;
     bingeGroup?: string;
+    filename?: string;
+    videoSize?: number;
     proxyHeaders?: {
       request?: Record<string, string>;
     };
   };
+}
+
+export interface ProviderStreamOptions {
+  rawMode?: boolean;
 }
 
 export interface IStreamProvider {
@@ -33,5 +40,6 @@ export interface IStreamProvider {
     meta: ResolvedMetadata,
     baseUrl: string,
     accessKey?: string,
+    options?: ProviderStreamOptions
   ): Promise<StremioStream[]>;
 }

@@ -1,7 +1,18 @@
 import { decryptMovyPayload } from '../crypto';
 import { fetchUpstream } from '../upstream';
-import { IStreamProvider, MediaTarget, ResolvedMetadata, StremioStream } from '../types';
-import { createProxiedHlsUrl, formatStreamDetails, buildStreamCard } from './base';
+import {
+  IStreamProvider,
+  MediaTarget,
+  ProviderStreamOptions,
+  ResolvedMetadata,
+  StremioStream,
+} from '../types';
+import {
+  createProxiedHlsUrl,
+  formatStreamDetails,
+  buildAioFilename,
+  buildStreamCard,
+} from './base';
 
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -131,13 +142,15 @@ export class MovyProvider implements IStreamProvider {
     target: MediaTarget,
     meta: ResolvedMetadata,
     baseUrl: string,
-    accessKey?: string
+    accessKey?: string,
+    options?: ProviderStreamOptions
   ): Promise<StremioStream[]> {
     try {
       const clusterResults = await this.fetchAllSources(target, meta);
       if (!clusterResults.length) return [];
 
       const isMovie = target.type === 'movie';
+      const rawMode = Boolean(options?.rawMode);
       const bingeGroup = !isMovie ? `movysx-${meta.tmdbId}-${target.season}` : undefined;
 
       interface RankedStream {
@@ -154,10 +167,12 @@ export class MovyProvider implements IStreamProvider {
         // 1. Master Auto-Adaptive Playlist
         if (data.playlist && !seenUrls.has(data.playlist)) {
           seenUrls.add(data.playlist);
-          const proxiedUrl = createProxiedHlsUrl(data.playlist, baseUrl, {
-            referer: 'https://www.movy.sx/',
-            accessKey,
-          });
+          const streamUrl = rawMode
+            ? data.playlist
+            : createProxiedHlsUrl(data.playlist, baseUrl, {
+                referer: 'https://www.movy.sx/',
+                accessKey,
+              });
 
           const details = formatStreamDetails({
             resolutionRaw: server.tier === 1 ? '4k' : 'auto',
@@ -167,11 +182,22 @@ export class MovyProvider implements IStreamProvider {
             audioOverride: server.tier === 4 ? server.hoster : undefined,
           });
 
+          const filename = buildAioFilename({
+            meta,
+            target,
+            details,
+            providerTag: 'Movy',
+            serverName: server.name,
+            extension: 'm3u8',
+          });
+
           const stream = buildStreamCard({
             addonName: 'Movy',
             title: details.title,
-            streamUrl: proxiedUrl,
+            streamUrl,
             bingeGroup,
+            filename,
+            videoSize: details.videoSizeBytes,
             requestHeaders: {
               Referer: 'https://www.movy.sx/',
               Origin: 'https://www.movy.sx',
@@ -188,10 +214,12 @@ export class MovyProvider implements IStreamProvider {
             if (!src.url || seenUrls.has(src.url)) continue;
             seenUrls.add(src.url);
 
-            const proxiedUrl = createProxiedHlsUrl(src.url, baseUrl, {
-              referer: 'https://www.movy.sx/',
-              accessKey,
-            });
+            const streamUrl = rawMode
+              ? src.url
+              : createProxiedHlsUrl(src.url, baseUrl, {
+                  referer: 'https://www.movy.sx/',
+                  accessKey,
+                });
 
             const details = formatStreamDetails({
               resolutionRaw: src.quality,
@@ -201,11 +229,22 @@ export class MovyProvider implements IStreamProvider {
               audioOverride: server.tier === 4 ? server.hoster : undefined,
             });
 
+            const filename = buildAioFilename({
+              meta,
+              target,
+              details,
+              providerTag: 'Movy',
+              serverName: server.name,
+              extension: src.url.includes('.mp4') && !src.url.includes('.m3u8') ? 'mp4' : 'm3u8',
+            });
+
             const stream = buildStreamCard({
               addonName: 'Movy',
               title: details.title,
-              streamUrl: proxiedUrl,
+              streamUrl,
               bingeGroup,
+              filename,
+              videoSize: details.videoSizeBytes,
               requestHeaders: {
                 Referer: 'https://www.movy.sx/',
                 Origin: 'https://www.movy.sx',

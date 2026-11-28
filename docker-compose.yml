@@ -1,6 +1,46 @@
 version: "3.8"
 
 services:
+  aiostreams:
+    image: ghcr.io/viren070/aiostreams:latest
+    container_name: aiostreams
+    restart: unless-stopped
+    network_mode: "host"
+    environment:
+      - PORT=3000
+      - NODE_ENV=production
+      - BASE_URL=https://${DOMAIN:-localhost}
+      - SECRET_KEY=${AIOSTREAMS_SECRET_KEY:?Set AIOSTREAMS_SECRET_KEY in .env (64-char hex)}
+      - DATABASE_URI=sqlite://./data/db.sqlite
+      - AIOSTREAMS_AUTH=${AIOSTREAMS_AUTH:-}
+    volumes:
+      - aiostreams_data:/app/data
+    depends_on:
+      - multibyte-proxy
+      - movy-stremio-addon
+
+  multibyte-proxy:
+    build:
+      context: .
+      dockerfile: multibyte-proxy/Dockerfile
+    container_name: multibyte-proxy
+    restart: unless-stopped
+    network_mode: "host"
+    environment:
+      - PORT=8888
+      - NODE_ENV=production
+      - API_PASSWORD=${PROXY_PASSWORD:-}
+      - PUBLIC_URL=${PROXY_PUBLIC_URL:-https://proxy.${DOMAIN:-localhost}}
+      - PUBLIC_IP=${PUBLIC_IP:-}
+      - SOCKS_PROXY=${SOCKS_PROXY:-}
+      # Balanced Multi-Connection Byte-Range Profile
+      - PROXY_CONCURRENCY=${PROXY_CONCURRENCY:-5}
+      - PROXY_MAX_HOST_CONCURRENCY=${PROXY_MAX_HOST_CONCURRENCY:-6}
+      - PROXY_CHUNK_SIZE_MB=${PROXY_CHUNK_SIZE_MB:-4}
+      - PROXY_PREFETCH_CHUNKS=${PROXY_PREFETCH_CHUNKS:-5}
+      - PROXY_MAX_RAM_MB=${PROXY_MAX_RAM_MB:-128}
+      - HLS_PREFETCH_AHEAD=${HLS_PREFETCH_AHEAD:-4}
+
   movy-stremio-addon:
     build:
       context: .
@@ -11,6 +51,7 @@ services:
     environment:
       - PORT=7000
       - NODE_ENV=production
+      - PUBLIC_BASE_URL=${MOVY_PUBLIC_URL:-https://movy.${DOMAIN:-localhost}}
       - ACCESS_KEY=${ACCESS_KEY:-}
       - SOCKS_PROXY=${SOCKS_PROXY:-}
 
@@ -25,12 +66,18 @@ services:
       - DOMAIN=${DOMAIN:-}
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN:-}
       - DUCKDNS_TOKEN=${DUCKDNS_TOKEN:-}
+      - AIOSTREAMS_PORT=3000
+      - MOVY_PORT=7000
+      - PROXY_PORT=8888
     volumes:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
+      - aiostreams
+      - multibyte-proxy
       - movy-stremio-addon
 
 volumes:
+  aiostreams_data:
   caddy_data:
   caddy_config:

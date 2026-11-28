@@ -1,169 +1,156 @@
-# Movy Stremio Addon
+# Movy + AIOStreams + Standalone Multibyte Proxy Stack
 
-Direct HLS stream provider (4K / 1080p) for Stremio from Movy / WeCollege clusters, with automated in-RAM segment prefetching and zero-conflict DuckDNS HTTPS.
-
----
-
-## 🏆 Why Local Portainer Hosting is the Preferred Method
-
-Hosting Movy locally on your home server (Portainer, Docker, Raspberry Pi, NAS, Unraid, TrueNAS, or mini PC) is strongly recommended over cloud providers:
-
-| Feature | 🏠 Local Portainer Hosting (Recommended) | ☁️ Cloud VPS (AWS / OCI) |
-| :--- | :--- | :--- |
-| **Bandwidth Cost** | **$0 / Month** (Home fiber is unmetered) | **~$80–$100 / Month** (AWS charges \$0.09/GB egress after 100 GB; 1 TB = \$81+) |
-| **Streaming Latency** | **0–1 ms** (Direct local Gigabit LAN / Wi-Fi) | 50–180 ms across the internet |
-| **Cloudflare WAF** | **Never blocked** (Residential IPs are trusted) | **Blocked** (Datacenter IPs are challenged/blocked by WAF) |
-| **Port Safety** | **Port 80 untouched** (Safe with Solar Assistant, Pi-hole, Home Assistant) | Requires dedicated ports 80 & 443 |
+Complete self-hosted Stremio streaming stack for **Portainer / Docker** with:
+1. **AIOStreams** (`:3000`) — Unified Stremio content finder, filterer, deduplicator, and formatter for **Premiumize**, **Easynews**, and **Movy**.
+2. **Standalone Multibyte Proxy** (`:8888`) — MediaFlow-compatible **Multi-Connection Byte-Range & HLS Stream Accelerator** that splits progressive `.mkv`/`.mp4` streams (Premiumize, Easynews) across parallel TCP range connections into a bounded RAM ring buffer, and prefetches HLS segments ahead of playback (Movy).
+3. **Movy Modular Addon** (`:7000`) — Direct 4K/1080p HLS streams from Movy, Hexa, MovieBox, and Rivestream with AIOStreams-optimized filenames, sizes, and `/raw/` mode.
+4. **Caddy Auto-SSL** (`:443`) — Automatic **DuckDNS DNS-01 wildcard HTTPS** (`*.your-domain.duckdns.org`) without touching port 80 (safe alongside Solar Assistant, Home Assistant, Pi-hole).
 
 ---
 
-## 🚀 1-Click Portainer Deployment (Preferred)
+## Architecture Overview
 
-### Method 1: Web Editor (Fastest)
-
-1. Open your **Portainer Web UI**.
-2. Go to **Stacks** ➔ **Add stack**.
-3. Name your stack: `movy-stremio-addon`
-4. Select **Web editor** and paste the following compose file:
-
-```yaml
-version: "3.8"
-
-services:
-  movy-stremio-addon:
-    build:
-      context: https://github.com/prevenminiclip-sketch/addons.git#v1.2.2-stable
-    container_name: movy-stremio-addon
-    restart: unless-stopped
-    network_mode: "host"
-    environment:
-      - PORT=7000
-      - NODE_ENV=production
-      # Optional: Secret access token to protect your instance (leave empty for public)
-      - ACCESS_KEY=
-
-  caddy:
-    build:
-      context: https://github.com/prevenminiclip-sketch/addons.git#v1.2.2-stable
-      dockerfile: Dockerfile.caddy
-    container_name: movy-caddy-ssl
-    restart: unless-stopped
-    network_mode: "host"
-    environment:
-      - DOMAIN=my-domain.duckdns.org
-      - DUCKDNS_TOKEN=your_duckdns_token_here
-    volumes:
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - movy-stremio-addon
-
-volumes:
-  caddy_data:
-  caddy_config:
-```
-
-> **Configuration Notes:**
-> * Replace `my-domain.duckdns.org` with your DuckDNS domain.
-> * Replace `your_duckdns_token_here` with your token from [duckdns.org](https://www.duckdns.org).
-> * **No Port 80 Conflict:** Caddy uses DuckDNS DNS-01 validation and binds only to port **443** (HTTP uses port 7080). Port 80 is untouched for your existing services (Solar Assistant, etc.).
-
-5. Click **Deploy the stack**. Portainer will build the lightweight containers and start them automatically.
-
----
-
-## 📺 Adding Providers to Stremio (Separate Tabs or All-in-One)
-
-> **Important:** Stremio **requires HTTPS** for all custom addons to ensure secure installation, playback compatibility, and cross-device account syncing (Stremio Web, Android TV, Firestick, Desktop, and Mobile).
-
-You can install each provider as an **independent tab in Stremio** (so they load in parallel like Premiumize does, and appear in their own dedicated sections), or install the **Combined Addon**:
-
-### 🎯 Option 1: Modular Separate Tabs (Recommended)
-Paste any of the following URLs directly into Stremio's search bar:
-
-| Provider | Stremio Tab Name | Strengths & Formats | Manifest URL to Paste into Stremio |
-| :--- | :--- | :--- | :--- |
-| **Movy** | `Movy` | GoldenKite & WeCollege Clusters (4K & 1080p) | `https://my-domain.duckdns.org/movy/manifest.json` |
-| **Hexa** | `Hexa (4K)` | Direct 4K HLS Master + Dolby Atmos / 5.1 Audio | `https://my-domain.duckdns.org/hexa/manifest.json` |
-| **MovieBox** | `MovieBox` | Vidrock, CinemaOS, StreamingUnity CDN | `https://my-domain.duckdns.org/moviebox/manifest.json` |
-| **Rivestream** | `Rivestream` | Akamai CloudFront Direct CDN | `https://my-domain.duckdns.org/rivestream/manifest.json` |
-
-*When installed this way, Stremio queries each provider concurrently over independent HTTP connections. Whichever finishes first displays immediately on screen, without waiting for or depending on any other provider.*
-
-### 📦 Option 2: All Providers Combined
-If you prefer a single addon with all sources merged into one list:
 ```text
-https://my-domain.duckdns.org/manifest.json
+Stremio (TV / Mobile / Desktop / Web)
+   │
+   ├── Queries catalog/streams ──► https://<DOMAIN>        (Caddy :443 ➔ AIOStreams :3000)
+   │                                  ├── Premiumize addons (Torrentio, Comet, MediaFusion...)
+   │                                  ├── Easynews addons   (Easynews / Easynews++)
+   │                                  └── Movy Custom Addon ──► http://127.0.0.1:7000/raw/movy/manifest.json
+   │
+   └── Streams video ────────────► https://proxy.<DOMAIN>  (Caddy :443 ➔ Multibyte Proxy :8888)
+                                      ├── Premiumize & Easynews (.mkv/.mp4)
+                                      │     └─► 5x Parallel Byte-Range Connections (4 MB chunks, 128 MB RAM cap)
+                                      │         + Small-range fast-path (MKV Cues / MP4 moov)
+                                      │         + Adaptive backoff on HTTP 429/503 (Easynews safe)
+                                      └── Movy / Direct HLS (.m3u8)
+                                            └─► Multi-Connection HLS Segment Prefetcher (4 segments ahead)
 ```
 
 ---
 
-## 📊 Interactive Diagnostics Dashboard & Stream Prober
+## 1-Click Portainer Deployment
 
-Open `https://my-domain.duckdns.org/debug` (or `http://<your-local-ip>:7000/debug`) in your web browser:
+### Step 1: Generate Required Secrets
+You need two secrets before deploying:
+1. **`AIOSTREAMS_SECRET_KEY`** (64-character hex string — never change after first run):
+   * Linux/macOS: `openssl rand -hex 32`
+   * PowerShell: `-join ((0..31) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })`
+2. **`PROXY_PASSWORD`** (any strong secret password shared between AIOStreams and Multibyte Proxy).
 
-1. **Live Provider Health:** View real-time status (`OK`, `EMPTY`, `TIMEOUT`, `ERROR`), latency in milliseconds, and stream counts across all providers (Movy, Hexa 4K, MovieBox, Rivestream).
-2. **On-Demand Search Tester:** Type any IMDb ID (e.g. `tt1375666` for Inception, `tt0903747:1:1` for Breaking Bad) or TMDB ID to test why a specific movie or episode returned links or was empty.
-3. **Stream Playback & Stall Prober:** Paste any stream URL or click **Probe Stream Playback** on any card to test the full pipeline (Master M3U8, Audio Track Playlists, and Initial Video Segment Chunks) to diagnose and fix playback stalling.
-4. **JSON API:** Append `&format=json` or send `Accept: application/json` for machine-readable JSON output.
+### Step 2: Deploy the Stack in Portainer
+1. Open **Portainer** ➔ **Stacks** ➔ **Add stack** (name: `stremio-stack`).
+2. Paste the contents of [`portainer-stack.yml`](portainer-stack.yml) into the Web editor.
+3. Add these **Environment Variables** in Portainer:
+   * `DOMAIN` = `your-subdomain.duckdns.org`
+   * `DUCKDNS_TOKEN` = your token from [duckdns.org](https://www.duckdns.org)
+   * `AIOSTREAMS_SECRET_KEY` = your 64-char hex key from Step 1
+   * `PROXY_PASSWORD` = your chosen proxy password
+   * *(Optional)* `AIOSTREAMS_AUTH` = `admin:yourpassword` (protects AIOStreams dashboard)
+4. Click **Deploy the stack**.
+
+Because DuckDNS automatically resolves all subdomains (`*.your-subdomain.duckdns.org`) to your IP, Caddy provisions a wildcard Let's Encrypt certificate over DNS-01 (port 80 untouched) and exposes:
+* **AIOStreams**: `https://your-subdomain.duckdns.org`
+* **Multibyte Proxy Live Status**: `https://proxy.your-subdomain.duckdns.org/status`
+* **Movy Diagnostics**: `https://movy.your-subdomain.duckdns.org/debug`
 
 ---
 
-## 🔝 How to Make Movy Streams Show Up First
+## Configuring AIOStreams (Premiumize + Easynews + Movy + Multibyte Proxy)
 
-Stremio determines stream order based on the **installation order** of your addons:
+Open `https://your-subdomain.duckdns.org` in your browser:
 
-1. Open Stremio ➔ Go to **Addons** (the puzzle piece icon).
-2. Find **Torrentio** (or other streaming addons) ➔ Click **Uninstall**.
-3. Install **Movy**.
-4. Re-install **Torrentio**.
+### 1. Add Your Services (Premiumize & Easynews)
+Under **Services**:
+* Enable **Premiumize** and paste your Premiumize API key.
+* Enable **Easynews** and enter your Easynews username & password.
 
-Because Movy was installed *before* Torrentio, all Movy streams will appear at the very top of your stream list!
-
-*(Alternatively, you can drag and re-order addons without reinstalling via [Stremio Addon Manager](https://stremio-addon-manager.vercel.app/)).*
-
----
-
-## ✨ Features & Architecture
-
-* **Clean UI & Metadata:** Zero emojis. Clean badge name `Movy`. Structured 2-line title:
+### 2. Add Movy as a Custom Addon Source
+Under **Addons** ➔ **Custom Addon** (paste one of these internal loopback URLs for 0ms local lookup):
+* **Movy only (Recommended)**:
   ```text
-  1080p • GoldenKite CDN (Miami)
-  5.4 GB • HLS • 5.1 / AAC • SDR
+  http://127.0.0.1:7000/raw/movy/manifest.json
   ```
-* **HLS Multi-Stream Accelerator:** Built-in ahead-of-time (AOT) segment prefetcher (`hls-accelerator.ts`) caches upcoming video chunks into RAM, delivering 0ms seeking and playback latency.
-* **Universal Upstream Tunnel:** Resilient direct/proxy engine (`upstream.ts`) supporting HTTP/HTTPS with SNI, streaming pipelining, and range-seeking support.
-* **DuckDNS DNS-01 SSL:** Automatic Let's Encrypt certificates without opening or conflicting with port 80.
-* **Multi-Cluster Resolution:** Simultaneously queries GoldenKite CDN (Miami, Boise), Cloudflare Edge (Chicago, Reno, Oakland), WeCollege Direct (Atlanta), WarmSquare CDN (Seattle, Phoenix, Dallas), and Vidmoly (Vegas).
+* **All direct providers (Movy + Hexa 4K + MovieBox + Rivestream)**:
+  ```text
+  http://127.0.0.1:7000/raw/manifest.json
+  ```
+*(Why `/raw/`? It emits clean upstream `.m3u8` URLs with `proxyHeaders`, `behaviorHints.filename`, and `behaviorHints.videoSize` so AIOStreams parses resolution/HDR/Atmos/size accurately and hands playback straight to Multibyte Proxy with zero double-hop. Even if you use `/movy/manifest.json` instead, Multibyte Proxy automatically unwraps Movy's `/proxy/hls` URLs to prevent double-proxying.)*
+
+### 3. Enable the Standalone Multibyte Proxy for Premiumize, Easynews & Movy
+Under **Proxy**:
+* **Enable Proxy**: `On`
+* **Proxy Service**: **MediaFlow**
+* **URL** (internal loopback for instant URL generation):
+  ```text
+  http://127.0.0.1:8888
+  ```
+* **Public URL** (the HTTPS endpoint your TV/Stremio connects to):
+  ```text
+  https://proxy.your-subdomain.duckdns.org
+  ```
+* **Credentials / API Password**: exact value of your `PROXY_PASSWORD` env var.
+* **Proxied Services / Addons**: select **Premiumize**, **Easynews**, and **Movy** (or leave unselected / select **All** to accelerate every stream).
+
+### 4. Save & Install into Stremio
+Click **Save & Install** in AIOStreams and install the generated Stremio addon link.
+
+While playing a stream in Stremio, open `https://proxy.your-subdomain.duckdns.org/status` to watch live active connections, real-time MB/s speed, RAM ring buffer fill, cache hit ratio, and per-host adaptive concurrency.
 
 ---
 
-## 📁 Repository Structure
+## Tuning Multibyte Proxy (Environment Variables)
+
+Defaults use the **Balanced Profile** (safe for Raspberry Pi, NAS, and 2–4 GB RAM hosts):
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `PROXY_CONCURRENCY` | `5` | Parallel TCP byte-range connections per active progressive stream |
+| `PROXY_MAX_HOST_CONCURRENCY` | `6` | Hard cap on concurrent connections to a single upstream host |
+| `PROXY_CHUNK_SIZE_MB` | `4` | Byte-range chunk size in MB (aligned for fast seek cache hits) |
+| `PROXY_PREFETCH_CHUNKS` | `5` | Number of chunks prefetched ahead of playback cursor |
+| `PROXY_MAX_RAM_MB` | `128` | Global shared RAM ring-buffer cap across all active streams |
+| `PROXY_SMALL_RANGE_KB` | `1024` | Bounded range requests `<=` this size bypass fan-out (fast MKV Cues / MP4 `moov`) |
+| `HLS_PREFETCH_AHEAD` | `4` | Upcoming HLS segments prefetched in parallel for Movy / M3U8 streams |
+| `API_PASSWORD` | *(required)* | Shared secret for MediaFlow API authentication and AES-256-GCM token encryption |
+
+> **Easynews Connection Safety:** If an upstream host ever responds with HTTP `429` or `503` or resets sockets under parallel load, the proxy automatically halves concurrency for that host (down to `1`), retries the chunk cleanly, and gradually recovers after sustained healthy chunks.
+
+---
+
+## Direct Standalone Stremio Tabs (Optional)
+
+You can still install Movy providers directly in Stremio without AIOStreams:
+* **Movy**: `https://movy.your-subdomain.duckdns.org/movy/manifest.json`
+* **Hexa (4K)**: `https://movy.your-subdomain.duckdns.org/hexa/manifest.json`
+* **MovieBox**: `https://movy.your-subdomain.duckdns.org/moviebox/manifest.json`
+* **Rivestream**: `https://movy.your-subdomain.duckdns.org/rivestream/manifest.json`
+* **All Combined**: `https://movy.your-subdomain.duckdns.org/manifest.json`
+
+---
+
+## Repository Structure
 
 ```text
 movy-stremio-addon/
-├── portainer-stack.yml         # Production Portainer Stack (Recommended)
-├── docker-compose.local.yml    # Standalone local Docker Compose (HTTP :7000)
-├── docker-compose.yml          # Dual-service Compose (Movy + Caddy SSL)
-├── Dockerfile                  # Multi-stage lightweight Node 20 image
-├── Dockerfile.caddy            # Caddy builder with github.com/caddy-dns/duckdns
-├── entrypoint-caddy.sh         # Auto-SSL generator (DuckDNS DNS-01 challenge)
-├── cloudformation.yaml         # Archived AWS CloudFormation template
-├── oci-resource-manager/       # Archived Oracle Cloud Resource Manager stack
-└── src/                        # Core TypeScript engine (Zero npm runtime dependencies)
-    ├── crypto.ts               # Reversed Murmur3 + ROL keystream decryption
-    ├── hls-accelerator.ts      # Multi-stream in-RAM segment prefetcher
-    ├── provider.ts             # Parallel cluster queries & stream ranking
-    ├── server.ts               # Stremio v3 protocol server & HLS proxy
-    └── upstream.ts             # SOCKS5 & Direct HTTP/HTTPS streaming client
+├── portainer-stack.yml             # 1-Click 4-service Portainer stack (AIOStreams + Proxy + Movy + Caddy)
+├── docker-compose.yml              # Local build full stack Compose
+├── entrypoint-caddy.sh             # Wildcard DuckDNS DNS-01 SSL + path-fallback router
+├── Dockerfile                      # Movy addon image (:7000)
+├── Dockerfile.caddy                # Caddy + github.com/caddy-dns/duckdns image
+├── multibyte-proxy/                # Standalone MediaFlow-compatible Multi-Byte-Range & HLS Proxy (:8888)
+│   ├── Dockerfile
+│   └── src/
+│       ├── byte-range-accelerator.ts  # Parallel byte-range chunker, LRU RAM cache, adaptive 429 backoff
+│       ├── hls-accelerator.ts         # Multi-connection HLS segment prefetcher & playlist rewriter
+│       ├── mediaflow.ts               # /proxy/ip, /generate_urls, /proxy/stream, self-loop unwrap
+│       ├── crypto.ts                  # AES-256-GCM URL tokens & timing-safe auth
+│       ├── upstream.ts                # Keep-alive pooled HTTP/HTTPS client with auth-safe redirects
+│       ├── dashboard.ts               # Live /status HTML dashboard
+│       ├── server.ts                  # HTTP server (:8888)
+│       └── test.ts                    # Automated integration test suite
+└── src/                            # Movy Stremio Addon (:7000)
+    ├── server.ts                   # Stremio v3 server + /raw/ AIOStreams mode + PUBLIC_BASE_URL
+    ├── providers/                  # Movy, Hexa, MovieBox, Rivestream with AIOStreams filenames/sizes
+    └── ...
 ```
-
----
-
-## ⚠️ Cloud Hosting (AWS / OCI) — Why It Does Not Make Sense
-
-While cloud deployment templates ([`cloudformation.yaml`](cloudformation.yaml) for AWS and [`oci-resource-manager/`](oci-resource-manager/) for Oracle) are preserved in this repository for historical reference, cloud hosting is **strongly discouraged** for video streaming:
-
-1. **Bandwidth Pricing:** AWS charges **$0.09 per GB** of outbound internet transfer after the first 100 GB. Watching 1 TB of video per month costs **~$81/month** in bandwidth alone.
-2. **Datacenter Blocks:** Cloudflare WAF aggressively blocks commercial cloud IP ranges (AWS ASN 16509, Oracle ASN 31898), requiring continuous proxy workarounds.
-3. **Local Home Hosting is 100% Free:** Running this addon on a local server, Raspberry Pi, or NAS costs $0 in bandwidth, has zero Cloudflare blocks, and provides instant gigabit LAN playback.

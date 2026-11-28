@@ -1,6 +1,17 @@
 import { fetchUpstream } from '../upstream';
-import { IStreamProvider, MediaTarget, ResolvedMetadata, StremioStream } from '../types';
-import { createProxiedHlsUrl, formatStreamDetails, buildStreamCard } from './base';
+import {
+  IStreamProvider,
+  MediaTarget,
+  ProviderStreamOptions,
+  ResolvedMetadata,
+  StremioStream,
+} from '../types';
+import {
+  createProxiedHlsUrl,
+  formatStreamDetails,
+  buildAioFilename,
+  buildStreamCard,
+} from './base';
 
 const BACKENDS = [
   'https://api.framextv.tech',
@@ -22,11 +33,13 @@ export class RivestreamProvider implements IStreamProvider {
     target: MediaTarget,
     meta: ResolvedMetadata,
     baseUrl: string,
-    accessKey?: string
+    accessKey?: string,
+    options?: ProviderStreamOptions
   ): Promise<StremioStream[]> {
     if (!meta.tmdbId) return [];
 
     const isMovie = target.type === 'movie';
+    const rawMode = Boolean(options?.rawMode);
     let query = `type=${isMovie ? 'movie' : 'tv'}&id=${meta.tmdbId}&provider=bowler`;
     if (!isMovie) {
       query += `&season=${target.season || 1}&episode=${target.episode || 1}`;
@@ -78,7 +91,9 @@ export class RivestreamProvider implements IStreamProvider {
       const serverName = (src.server || 'Direct').replace(/Bowler XVIII\s*·\s*/i, '');
       const rawQuality = src.quality || (rawUrl.includes('/720/') ? '720p' : rawUrl.includes('/480/') ? '480p' : 'Auto');
 
-      const proxiedUrl = createProxiedHlsUrl(rawUrl, baseUrl, { accessKey });
+      const streamUrl = rawMode
+        ? rawUrl
+        : createProxiedHlsUrl(rawUrl, baseUrl, { accessKey });
 
       const details = formatStreamDetails({
         resolutionRaw: rawQuality,
@@ -88,12 +103,23 @@ export class RivestreamProvider implements IStreamProvider {
         audioOverride: 'Multi-Language',
       });
 
+      const filename = buildAioFilename({
+        meta,
+        target,
+        details,
+        providerTag: 'Rivestream',
+        serverName,
+        extension: 'm3u8',
+      });
+
       streams.push(
         buildStreamCard({
           addonName: 'Rivestream',
           title: details.title,
-          streamUrl: proxiedUrl,
+          streamUrl,
           bingeGroup: isMovie ? undefined : `rivestream-${meta.tmdbId}-${target.season}`,
+          filename,
+          videoSize: details.videoSizeBytes,
         })
       );
     }
