@@ -298,7 +298,11 @@ async function fetchDirect(urlStr: string, options: FetchOptions = {}): Promise<
     const timer = setTimeout(() => {
       if (!resolved) {
         resolved = true;
-        req.destroy(new Error(`Direct request to ${targetUrl.hostname} timed out after ${timeoutMs}ms`));
+        const timeoutErr = new Error(
+          `Direct request to ${targetUrl.hostname} timed out after ${timeoutMs}ms`
+        );
+        req.destroy();
+        reject(timeoutErr);
       }
     }, timeoutMs);
 
