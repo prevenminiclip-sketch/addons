@@ -1,7 +1,7 @@
 # Movy + AIOStreams + Standalone Multibyte Proxy Stack
 
 Complete self-hosted Stremio streaming stack for **Portainer / Docker** with:
-1. **AIOStreams** (`:3000`) — Unified Stremio content finder, filterer, deduplicator, and formatter for **Premiumize**, **Easynews**, and **Movy**.
+1. **AIOStreams** (`:3080`) — Unified Stremio content finder, filterer, deduplicator, and formatter for **Premiumize**, **Easynews**, and **Movy** (uses port `3080` so port `3000` stays free for Grafana / Solar Assistant).
 2. **Standalone Multibyte Proxy** (`:8888`) — MediaFlow-compatible **Multi-Connection Byte-Range & HLS Stream Accelerator** that splits progressive `.mkv`/`.mp4` streams (Premiumize, Easynews) across parallel TCP range connections into a bounded RAM ring buffer, and prefetches HLS segments ahead of playback (Movy).
 3. **Movy Modular Addon** (`:7000`) — Direct 4K/1080p HLS streams from Movy, Hexa, MovieBox, and Rivestream with AIOStreams-optimized filenames, sizes, and `/raw/` mode.
 4. **Caddy Auto-SSL** (`:443`) — Automatic **DuckDNS DNS-01 wildcard HTTPS** (`*.your-domain.duckdns.org`) without touching port 80 (safe alongside Solar Assistant, Home Assistant, Pi-hole).
@@ -13,7 +13,7 @@ Complete self-hosted Stremio streaming stack for **Portainer / Docker** with:
 ```text
 Stremio (TV / Mobile / Desktop / Web)
    │
-   ├── Queries catalog/streams ──► https://<DOMAIN>        (Caddy :443 ➔ AIOStreams :3000)
+   ├── Queries catalog/streams ──► https://<DOMAIN>        (Caddy :443 ➔ AIOStreams :3080)
    │                                  ├── Premiumize addons (Torrentio, Comet, MediaFusion...)
    │                                  ├── Easynews addons   (Easynews / Easynews++)
    │                                  └── Movy Custom Addon ──► http://127.0.0.1:7000/raw/movy/manifest.json

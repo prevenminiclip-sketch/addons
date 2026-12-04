@@ -7,9 +7,9 @@ services:
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - PORT=3000
+      - PORT=${AIOSTREAMS_PORT:-3080}
       - NODE_ENV=production
-      - BASE_URL=https://${DOMAIN:-localhost}
+      - BASE_URL=https://${DOMAIN:-${DUCKDNS_DOMAIN:-localhost}}
       - SECRET_KEY=${AIOSTREAMS_SECRET_KEY:?Set AIOSTREAMS_SECRET_KEY in .env (64-char hex)}
       - DATABASE_URI=sqlite://./data/db.sqlite
       - AIOSTREAMS_AUTH=${AIOSTREAMS_AUTH:-}
@@ -27,10 +27,10 @@ services:
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - PORT=8888
+      - PORT=${PROXY_PORT:-8888}
       - NODE_ENV=production
       - API_PASSWORD=${PROXY_PASSWORD:-}
-      - PUBLIC_URL=${PROXY_PUBLIC_URL:-https://proxy.${DOMAIN:-localhost}}
+      - PUBLIC_URL=${PROXY_PUBLIC_URL:-https://proxy.${DOMAIN:-${DUCKDNS_DOMAIN:-localhost}}}
       - PUBLIC_IP=${PUBLIC_IP:-}
       - SOCKS_PROXY=${SOCKS_PROXY:-}
       # Balanced Multi-Connection Byte-Range Profile
@@ -49,9 +49,9 @@ services:
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - PORT=7000
+      - PORT=${MOVY_PORT:-7000}
       - NODE_ENV=production
-      - PUBLIC_BASE_URL=${MOVY_PUBLIC_URL:-https://movy.${DOMAIN:-localhost}}
+      - PUBLIC_BASE_URL=${MOVY_PUBLIC_URL:-https://movy.${DOMAIN:-${DUCKDNS_DOMAIN:-localhost}}}
       - ACCESS_KEY=${ACCESS_KEY:-}
       - SOCKS_PROXY=${SOCKS_PROXY:-}
 
@@ -66,9 +66,9 @@ services:
       - DOMAIN=${DOMAIN:-}
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN:-}
       - DUCKDNS_TOKEN=${DUCKDNS_TOKEN:-}
-      - AIOSTREAMS_PORT=3000
-      - MOVY_PORT=7000
-      - PROXY_PORT=8888
+      - AIOSTREAMS_PORT=${AIOSTREAMS_PORT:-3080}
+      - MOVY_PORT=${MOVY_PORT:-7000}
+      - PROXY_PORT=${PROXY_PORT:-8888}
     volumes:
       - caddy_data:/data
       - caddy_config:/config

@@ -196,6 +196,16 @@ const server = http.createServer(async (req, res) => {
 
   const normalizedPath = '/' + cleanSegments.join('/');
 
+  // Unauthenticated lightweight liveness probe for Docker / Portainer HEALTHCHECK
+  if (normalizedPath === '/health' && (!ACCESS_KEY || providedKey !== ACCESS_KEY)) {
+    return sendJson(res, 200, {
+      status: 'ok',
+      service: 'Movy Modular Stremio Addon Server',
+      version: '1.3.0',
+      authenticated: !!ACCESS_KEY,
+    });
+  }
+
   // Reject unauthorized requests if ACCESS_KEY is configured
   if (ACCESS_KEY && providedKey !== ACCESS_KEY) {
     return sendJson(res, 401, {

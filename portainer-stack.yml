@@ -2,18 +2,18 @@ version: "3.8"
 
 # =============================================================================
 # Portainer Full Stack: AIOStreams + Standalone Multibyte Proxy + Movy + Caddy
-# Automatic DuckDNS Wildcard SSL on port 443 (Port 80 untouched for Solar Assistant)
+# Automatic DuckDNS Wildcard SSL on port 443 (Port 80 & 3000 untouched for Solar Assistant/Grafana)
 #
 # Subdomains created automatically with your single DuckDNS domain:
-#   - https://<DOMAIN>        -> AIOStreams (Configure Premiumize, Easynews, Movy)
-#   - https://proxy.<DOMAIN>  -> Standalone Multibyte Proxy (Live Status: /status)
-#   - https://movy.<DOMAIN>   -> Movy Stremio Addon (Diagnostics: /debug)
+#   - https://<DOMAIN>        -> AIOStreams (:3080)
+#   - https://proxy.<DOMAIN>  -> Standalone Multibyte Proxy (:8888, Live Status: /status)
+#   - https://movy.<DOMAIN>   -> Movy Stremio Addon (:7000, Diagnostics: /debug)
 #
 # Required Portainer Environment Variables:
-#   DOMAIN                 e.g. my-easynews-plus.duckdns.org
-#   DUCKDNS_TOKEN          Your DuckDNS API token
-#   AIOSTREAMS_SECRET_KEY  64-char hex string (run: openssl rand -hex 32)
-#   PROXY_PASSWORD         Secret password shared between AIOStreams & Multibyte Proxy
+#   DOMAIN (or DUCKDNS_DOMAIN)  e.g. my-easynews-plus.duckdns.org
+#   DUCKDNS_TOKEN               Your DuckDNS API token
+#   AIOSTREAMS_SECRET_KEY       64-char hex string (run: openssl rand -hex 32)
+#   PROXY_PASSWORD              Secret password shared between AIOStreams & Multibyte Proxy
 # =============================================================================
 
 services:
@@ -23,9 +23,9 @@ services:
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - PORT=3000
+      - PORT=${AIOSTREAMS_PORT:-3080}
       - NODE_ENV=production
-      - BASE_URL=https://${DOMAIN:-my-easynews-plus.duckdns.org}
+      - BASE_URL=https://${DOMAIN:-${DUCKDNS_DOMAIN:-my-easynews-plus.duckdns.org}}
       - SECRET_KEY=${AIOSTREAMS_SECRET_KEY:?Set AIOSTREAMS_SECRET_KEY to a 64-char hex string (openssl rand -hex 32)}
       - DATABASE_URI=sqlite://./data/db.sqlite
       # Optional: Protect AIOStreams dashboard with operator login (format: user:pass)
@@ -44,10 +44,10 @@ services:
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - PORT=8888
+      - PORT=${PROXY_PORT:-8888}
       - NODE_ENV=production
       - API_PASSWORD=${PROXY_PASSWORD:?Set PROXY_PASSWORD to secure the multibyte proxy}
-      - PUBLIC_URL=${PROXY_PUBLIC_URL:-https://proxy.${DOMAIN:-my-easynews-plus.duckdns.org}}
+      - PUBLIC_URL=${PROXY_PUBLIC_URL:-https://proxy.${DOMAIN:-${DUCKDNS_DOMAIN:-my-easynews-plus.duckdns.org}}}
       - PUBLIC_IP=${PUBLIC_IP:-}
       - SOCKS_PROXY=${SOCKS_PROXY:-}
       # Balanced Multi-Connection Byte-Range Profile (safe for Raspberry Pi / NAS / 2-4 GB RAM)
@@ -66,9 +66,9 @@ services:
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - PORT=7000
+      - PORT=${MOVY_PORT:-7000}
       - NODE_ENV=production
-      - PUBLIC_BASE_URL=${MOVY_PUBLIC_URL:-https://movy.${DOMAIN:-my-easynews-plus.duckdns.org}}
+      - PUBLIC_BASE_URL=${MOVY_PUBLIC_URL:-https://movy.${DOMAIN:-${DUCKDNS_DOMAIN:-my-easynews-plus.duckdns.org}}}
       - ACCESS_KEY=${ACCESS_KEY:-}
       - SOCKS_PROXY=${SOCKS_PROXY:-}
 
@@ -80,11 +80,12 @@ services:
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - DOMAIN=${DOMAIN:-my-easynews-plus.duckdns.org}
+      - DOMAIN=${DOMAIN:-}
+      - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN:-}
       - DUCKDNS_TOKEN=${DUCKDNS_TOKEN:-}
-      - AIOSTREAMS_PORT=3000
-      - MOVY_PORT=7000
-      - PROXY_PORT=8888
+      - AIOSTREAMS_PORT=${AIOSTREAMS_PORT:-3080}
+      - MOVY_PORT=${MOVY_PORT:-7000}
+      - PROXY_PORT=${PROXY_PORT:-8888}
     volumes:
       - caddy_data:/data
       - caddy_config:/config
