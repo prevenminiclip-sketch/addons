@@ -4,10 +4,39 @@ import { ProxyConfig } from './config';
 import { decryptToken, encryptToken } from './crypto';
 import { fetchUpstream } from './upstream';
 
+export interface ActiveDashSession {
+  id: string;
+  mode: 'dash';
+  filename: string;
+  host: string;
+  bytesSent: number;
+  segmentsServed: number;
+  startedAt: number;
+  lastActivityAt: number;
+  speedBytesPerSec: number;
+}
+
+interface InternalDashSession extends ActiveDashSession {
+  samples: Array<{ ts: number; bytes: number }>;
+}
+
 export interface DashMetrics {
+  activeStreams: ActiveDashSession[];
+  totalStreamsServed: number;
   manifestsServed: number;
   segmentsServed: number;
   totalBytesServed: number;
+}
+
+const ACTIVE_SESSION_TTL_MS = 30_000;
+const MAX_ACTIVE_SESSIONS = 64;
+
+function extractHost(urlStr: string): string {
+  try {
+    return new URL(urlStr).hostname || 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -61,11 +90,95 @@ function setHeaderCI(headers: Record<string, string>, name: string, value: strin
  * fMP4 SegmentTemplate paths cleanly through multibyte-proxy with zero 404s.
  */
 export class DashAccelerator {
+  private activeSessions = new Map<string, InternalDashSession>();
+  private sessionSeq = 0;
+  private totalStreamsServed = 0;
   private manifestsServed = 0;
   private segmentsServed = 0;
   private totalBytesServed = 0;
 
   constructor(private readonly config: ProxyConfig) {}
+
+  private pruneExpiredSessions(now: number): void {
+    for (const [key, session] of this.activeSessions.entries()) {
+      if (now - session.lastActivityAt > ACTIVE_SESSION_TTL_MS) {
+        this.activeSessions.delete(key);
+      }
+    }
+  }
+
+  private computeSessionSpeed(session: InternalDashSession, now: number): number {
+    const cutoff = now - ACTIVE_SESSION_TTL_MS;
+    while (session.samples.length > 0 && session.samples[0].ts < cutoff) {
+      session.samples.shift();
+    }
+    if (session.samples.length === 0) {
+      const elapsedSec = Math.max(0.25, (session.lastActivityAt - session.startedAt) / 1000);
+      return Math.round(session.bytesSent / elapsedSec);
+    }
+    let windowBytes = 0;
+    for (const sample of session.samples) {
+      windowBytes += sample.bytes;
+    }
+    const windowSpanSec = Math.max(0.25, (now - session.samples[0].ts) / 1000);
+    return Math.round(windowBytes / windowSpanSec);
+  }
+
+  private recordSessionActivity(
+    targetUrl: string,
+    filename: string | undefined,
+    bytes: number,
+    isSegment: boolean
+  ): void {
+    const now = Date.now();
+    this.pruneExpiredSessions(now);
+
+    const host = extractHost(targetUrl);
+    const key = filename ? `fn:${filename}` : `host:${host}`;
+    const displayName = filename || `DASH (${host})`;
+
+    let session = this.activeSessions.get(key);
+    if (!session) {
+      while (this.activeSessions.size >= MAX_ACTIVE_SESSIONS) {
+        const oldestKey = this.activeSessions.keys().next().value;
+        if (!oldestKey) break;
+        this.activeSessions.delete(oldestKey);
+      }
+      session = {
+        id: `dash-${++this.sessionSeq}`,
+        mode: 'dash',
+        filename: displayName,
+        host,
+        bytesSent: 0,
+        segmentsServed: 0,
+        startedAt: now,
+        lastActivityAt: now,
+        speedBytesPerSec: 0,
+        samples: [],
+      };
+      this.activeSessions.set(key, session);
+      this.totalStreamsServed++;
+    } else {
+      this.activeSessions.delete(key);
+      this.activeSessions.set(key, session);
+    }
+
+    session.lastActivityAt = now;
+    if (isSegment || session.host === 'unknown') {
+      session.host = host;
+    }
+    if (filename) {
+      session.filename = filename;
+    }
+    if (bytes > 0) {
+      session.bytesSent += bytes;
+      session.samples.push({ ts: now, bytes });
+    }
+    if (isSegment) {
+      session.segmentsServed++;
+    }
+    session.speedBytesPerSec = this.computeSessionSpeed(session, now);
+  }
 
   private buildHeaders(url: string, customHeaders: Record<string, string>): Record<string, string> {
     const h: Record<string, string> = {
@@ -86,7 +199,8 @@ export class DashAccelerator {
     xml: string,
     finalManifestUrl: string,
     customHeaders: Record<string, string>,
-    proxyBaseUrl: string
+    proxyBaseUrl: string,
+    filename?: string
   ): string {
     const makeProxyBasePrefix = (absBaseUrl: string): string => {
       const normalized = absBaseUrl.endsWith('/') ? absBaseUrl : `${absBaseUrl}`;
@@ -94,6 +208,7 @@ export class DashAccelerator {
         {
           d: normalized,
           h: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
+          fn: filename || undefined,
         },
         this.config.apiPassword
       );
@@ -129,7 +244,8 @@ export class DashAccelerator {
     res: http.ServerResponse,
     targetUrl: string,
     customHeaders: Record<string, string>,
-    proxyBaseUrl: string
+    proxyBaseUrl: string,
+    filename?: string
   ): Promise<void> {
     const abortController = new AbortController();
     const onClose = () => abortController.abort();
@@ -166,11 +282,12 @@ export class DashAccelerator {
 
       const xml = await upstreamRes.text(this.config.upstreamTimeoutMs);
       const finalUrl = upstreamRes.url || targetUrl;
-      const rewritten = this.rewriteManifest(xml, finalUrl, customHeaders, proxyBaseUrl);
+      const rewritten = this.rewriteManifest(xml, finalUrl, customHeaders, proxyBaseUrl, filename);
       const bodyBuf = Buffer.from(rewritten, 'utf8');
 
       this.manifestsServed++;
       this.totalBytesServed += bodyBuf.byteLength;
+      this.recordSessionActivity(finalUrl, filename, bodyBuf.byteLength, false);
       res.writeHead(200, {
         ...CORS_HEADERS,
         'Content-Type': 'application/dash+xml',
@@ -274,6 +391,7 @@ export class DashAccelerator {
       }
 
       this.segmentsServed++;
+      let countedSegment = false;
       let stallTimer = setTimeout(() => {
         upstreamRes.destroy();
         res.destroy();
@@ -286,6 +404,8 @@ export class DashAccelerator {
           res.destroy();
         }, this.config.stallTimeoutMs);
         this.totalBytesServed += chunk.byteLength;
+        this.recordSessionActivity(targetUrl, payload.fn, chunk.byteLength, !countedSegment);
+        countedSegment = true;
       });
       upstreamRes.stream.on('end', () => clearTimeout(stallTimer));
       upstreamRes.stream.on('error', () => clearTimeout(stallTimer));
@@ -302,7 +422,25 @@ export class DashAccelerator {
   }
 
   public getMetrics(): DashMetrics {
+    const now = Date.now();
+    this.pruneExpiredSessions(now);
+    const activeStreams: ActiveDashSession[] = [];
+    for (const s of this.activeSessions.values()) {
+      activeStreams.push({
+        id: s.id,
+        mode: 'dash',
+        filename: s.filename,
+        host: s.host,
+        bytesSent: s.bytesSent,
+        segmentsServed: s.segmentsServed,
+        startedAt: s.startedAt,
+        lastActivityAt: s.lastActivityAt,
+        speedBytesPerSec: this.computeSessionSpeed(s, now),
+      });
+    }
     return {
+      activeStreams,
+      totalStreamsServed: this.totalStreamsServed,
       manifestsServed: this.manifestsServed,
       segmentsServed: this.segmentsServed,
       totalBytesServed: this.totalBytesServed,

@@ -176,6 +176,45 @@ async function runTests() {
       return res.end(seg2);
     }
 
+    // Mock dedicated HLS playlist for Range: bytes=0- (mpv/ExoPlayer/Stremio Desktop) cache & prefetch test
+    if (url === '/hls-range/master.m3u8') {
+      const body = [
+        '#EXTM3U',
+        '#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080',
+        'media.m3u8',
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      return res.end(body);
+    }
+    if (url === '/hls-range/media.m3u8') {
+      const body = [
+        '#EXTM3U',
+        '#EXT-X-VERSION:3',
+        '#EXT-X-TARGETDURATION:6',
+        '#EXTINF:6.0,',
+        'rseg0.ts',
+        '#EXTINF:6.0,',
+        'rseg1.ts',
+        '#EXTINF:6.0,',
+        'rseg2.ts',
+        '#EXT-X-ENDLIST',
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      return res.end(body);
+    }
+    if (url === '/hls-range/rseg0.ts') {
+      res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': seg0.byteLength });
+      return res.end(seg0);
+    }
+    if (url === '/hls-range/rseg1.ts') {
+      res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': seg1.byteLength });
+      return res.end(seg1);
+    }
+    if (url === '/hls-range/rseg2.ts') {
+      res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': seg2.byteLength });
+      return res.end(seg2);
+    }
+
     // Mock WarmSquare Phoenix-style master playlist with extensionless #EXT-X-STREAM-INF variant URLs
     if (url === '/res/phoenix_master.m3u8?s=sig1') {
       const body = [
@@ -340,7 +379,7 @@ async function runTests() {
   const originBase = `http://127.0.0.1:${originPort}`;
 
   const API_PASS = 'super-secret-pass';
-  const { server: proxyServer, byteRange } = createProxyServer({
+  const { server: proxyServer, byteRange, hls, dash } = createProxyServer({
     port: 0,
     apiPassword: API_PASS,
     publicIp: '203.0.113.42',
@@ -694,7 +733,128 @@ async function runTests() {
     assert.ok(expiringRedirectCalls >= 2, `Expected re-probe redirect >= 2, got ${expiringRedirectCalls}`);
     console.log(`   -> Mid-stream 403 recovered seamlessly (${expiringRedirectCalls} redirect probes), 100% intact!`);
 
-    console.log('\n✅ ALL 12 MULTIBYTE PROXY FORMAT & INTEGRATION TESTS PASSED!');
+    console.log('13) Testing HLS Range: bytes=0- cache/prefetch, filename propagation & live /status HLS+DASH sessions...');
+    const hlsRangeGen = await httpRequest(`${proxyBase}/generate_url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mediaflow_proxy_url: proxyBase,
+        api_password: API_PASS,
+        destination_url: `${originBase}/hls-range/master.m3u8`,
+        filename: 'Movy.Range.Test.S01E01.1080p.m3u8',
+      }),
+    });
+    assert.strictEqual(hlsRangeGen.status, 200);
+    const hlsRangeMasterUrl = JSON.parse(hlsRangeGen.body.toString()).url as string;
+    const hlsRangeMasterRes = await httpRequest(hlsRangeMasterUrl);
+    assert.strictEqual(hlsRangeMasterRes.status, 200);
+    const hlsRangeMediaUrl = hlsRangeMasterRes.body
+      .toString('utf8')
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('http'))!;
+    const hlsRangeMediaRes = await httpRequest(hlsRangeMediaUrl);
+    assert.strictEqual(hlsRangeMediaRes.status, 200);
+    const hlsRangeSegUrls = hlsRangeMediaRes.body
+      .toString('utf8')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('http'));
+    assert.strictEqual(hlsRangeSegUrls.length, 3);
+
+    const hlsSnapBefore = hls.getMetrics();
+    // Simulate mpv / Stremio Desktop / ExoPlayer sending Range: bytes=0- on every segment
+    const rSeg0Res = await httpRequest(hlsRangeSegUrls[0], { headers: { Range: 'bytes=0-' } });
+    assert.strictEqual(rSeg0Res.status, 206, 'Range: bytes=0- on HLS segment should return 206');
+    assert.strictEqual(
+      rSeg0Res.headers['content-range'],
+      `bytes 0-${seg0.byteLength - 1}/${seg0.byteLength}`
+    );
+    assert.strictEqual(sha256(rSeg0Res.body), sha256(seg0));
+    assert.strictEqual(
+      hls.getMetrics().misses,
+      hlsSnapBefore.misses + 1,
+      'Range: bytes=0- must use HLS cache/prefetcher rather than bypassing it'
+    );
+
+    // Wait briefly for background prefetcher to cache rseg1 & rseg2, then request with Range: bytes=0-
+    await new Promise((r) => setTimeout(r, 80));
+    const rSeg1Res = await httpRequest(hlsRangeSegUrls[1], { headers: { Range: 'bytes=0-' } });
+    assert.strictEqual(rSeg1Res.status, 206);
+    assert.strictEqual(
+      rSeg1Res.headers['content-range'],
+      `bytes 0-${seg1.byteLength - 1}/${seg1.byteLength}`
+    );
+    assert.strictEqual(sha256(rSeg1Res.body), sha256(seg1));
+    assert.ok(
+      hls.getMetrics().hits >= hlsSnapBefore.hits + 1,
+      'Prefetched segment with Range: bytes=0- must register a cache hit'
+    );
+
+    // Bounded sub-range against already-cached segment should also serve 206 slice from RAM
+    const hitsBeforeSubRange = hls.getMetrics().hits;
+    const rSeg1Partial = await httpRequest(hlsRangeSegUrls[1], { headers: { Range: 'bytes=0-1023' } });
+    assert.strictEqual(rSeg1Partial.status, 206);
+    assert.strictEqual(rSeg1Partial.headers['content-range'], `bytes 0-1023/${seg1.byteLength}`);
+    assert.strictEqual(sha256(rSeg1Partial.body), sha256(seg1.subarray(0, 1024)));
+    assert.strictEqual(hls.getMetrics().hits, hitsBeforeSubRange + 1);
+
+    // Verify /status?format=json & /metrics report active HLS and DASH sessions with propagated filenames
+    const statusJsonRes = await httpRequest(`${proxyBase}/status?format=json`);
+    assert.strictEqual(statusJsonRes.status, 200);
+    const statusJson = JSON.parse(statusJsonRes.body.toString('utf8'));
+    assert.ok(statusJson.dash, '/status?format=json must include dash metrics');
+    const hlsSession = statusJson.hls.activeStreams.find(
+      (s: any) => s.filename === 'Movy.Range.Test.S01E01.1080p.m3u8'
+    );
+    assert.ok(hlsSession, 'Active HLS session with propagated filename missing from /status JSON');
+    assert.strictEqual(hlsSession.mode, 'hls');
+    assert.ok(hlsSession.segmentsServed >= 3, `Expected >= 3 segments served, got ${hlsSession.segmentsServed}`);
+    assert.ok(hlsSession.cacheHits >= 2, `Expected >= 2 HLS cache hits, got ${hlsSession.cacheHits}`);
+    assert.ok(hlsSession.speedBytesPerSec > 0, 'Expected positive HLS session speed');
+
+    const dashSession = statusJson.dash.activeStreams.find(
+      (s: any) => s.filename === 'Show.S01E12.1080p-Movy-Nashville.mpd'
+    );
+    assert.ok(dashSession, 'Active DASH session with propagated filename missing from /status JSON');
+    assert.strictEqual(dashSession.mode, 'dash');
+    assert.ok(dashSession.segmentsServed >= 2, `Expected >= 2 DASH segments served, got ${dashSession.segmentsServed}`);
+    assert.ok(dashSession.bytesSent > 0);
+    assert.ok(dash.getMetrics().totalStreamsServed >= 1);
+
+    // Verify /status HTML renders active HLS + DASH rows, non-zero active count, DASH card, and combined RAM bar
+    const liveStatusHtmlRes = await httpRequest(`${proxyBase}/status`);
+    assert.strictEqual(liveStatusHtmlRes.status, 200);
+    const liveStatusHtml = liveStatusHtmlRes.body.toString('utf8');
+    assert.ok(
+      liveStatusHtml.includes('Movy.Range.Test.S01E01.1080p.m3u8'),
+      'Active HLS filename missing from /status HTML'
+    );
+    assert.ok(
+      liveStatusHtml.includes('Show.S01E12.1080p-Movy-Nashville.mpd'),
+      'Active DASH filename missing from /status HTML'
+    );
+    assert.ok(liveStatusHtml.includes('badge-purple">HLS</span>'), 'HLS badge missing from /status HTML');
+    assert.ok(liveStatusHtml.includes('badge-teal">DASH</span>'), 'DASH badge missing from /status HTML');
+    assert.ok(liveStatusHtml.includes('MPEG-DASH Proxy'), 'MPEG-DASH Proxy section missing from /status HTML');
+    assert.ok(
+      !liveStatusHtml.includes('No active streams right now.'),
+      '/status HTML should not show empty active-streams state while HLS/DASH sessions are active'
+    );
+    const expectedRamPct = Math.min(
+      100,
+      Math.round(
+        ((statusJson.byteRange.cacheUsedBytes + statusJson.hls.cachedBytes) /
+          Math.max(1, statusJson.byteRange.cacheMaxBytes)) *
+          100
+      )
+    );
+    assert.ok(
+      liveStatusHtml.includes(`width:${expectedRamPct}%`),
+      `RAM bar width should match combined byteRange+hls RAM (${expectedRamPct}%)`
+    );
+
+    console.log('\n✅ ALL 13 MULTIBYTE PROXY FORMAT & INTEGRATION TESTS PASSED!');
   } finally {
     proxyServer.close();
     originServer.close();

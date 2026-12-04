@@ -1,6 +1,7 @@
 import { ProxyConfig } from './config';
 import { ByteRangeMetrics } from './byte-range-accelerator';
 import { HlsMetrics } from './hls-accelerator';
+import { DashMetrics } from './dash-accelerator';
 
 function fmtBytes(bytes: number): string {
   if (bytes < 0) return 'Unknown';
@@ -28,17 +29,30 @@ export function renderStatusHtml(
   config: ProxyConfig,
   byteRange: ByteRangeMetrics,
   hls: HlsMetrics,
+  dash: DashMetrics,
   uptimeSec: number
 ): string {
-  const totalRamUsed = byteRange.cacheUsedBytes + hls.cachedBytes;
-  const ramPct = Math.min(100, Math.round((byteRange.cacheUsedBytes / Math.max(1, byteRange.cacheMaxBytes)) * 100));
-  const hitTotal = byteRange.cacheHits + byteRange.cacheMisses;
-  const hitRatio = hitTotal > 0 ? Math.round((byteRange.cacheHits / hitTotal) * 100) : 0;
+  const totalActiveCount =
+    byteRange.activeStreams.length + hls.activeStreams.length + dash.activeStreams.length;
+  const totalStreamsServed =
+    byteRange.totalStreamsServed + hls.totalStreamsServed + dash.totalStreamsServed;
+  const totalBytesAccelerated =
+    byteRange.totalBytesServed + hls.totalBytesServed + dash.totalBytesServed;
 
-  const activeRows = byteRange.activeStreams.length
-    ? byteRange.activeStreams
-        .map(
-          (s) => `
+  const totalRamUsed = byteRange.cacheUsedBytes + hls.cachedBytes;
+  const ramPct = Math.min(
+    100,
+    Math.round((totalRamUsed / Math.max(1, byteRange.cacheMaxBytes)) * 100)
+  );
+  const brHitTotal = byteRange.cacheHits + byteRange.cacheMisses;
+  const brHitRatio = brHitTotal > 0 ? Math.round((byteRange.cacheHits / brHitTotal) * 100) : 0;
+  const hlsHitTotal = hls.hits + hls.misses;
+  const hlsHitRatio = hlsHitTotal > 0 ? Math.round((hls.hits / hlsHitTotal) * 100) : 0;
+
+  const combinedRows: string[] = [];
+
+  for (const s of byteRange.activeStreams) {
+    combinedRows.push(`
         <tr>
           <td><span class="badge badge-blue">${esc(s.mode)}</span></td>
           <td class="mono">${esc(s.filename)}</td>
@@ -47,10 +61,38 @@ export function renderStatusHtml(
           <td>${fmtBytes(s.bytesSent)} / ${fmtBytes(s.totalSize)}</td>
           <td class="speed">${fmtSpeed(s.speedBytesPerSec)}</td>
           <td>${s.cacheHits} hits / ${s.chunksFetched} chunks</td>
-        </tr>`
-        )
-        .join('')
-    : `<tr><td colspan="7" class="empty">No active progressive streams right now. Start playback in Stremio to watch live parallel chunking.</td></tr>`;
+        </tr>`);
+  }
+
+  for (const s of hls.activeStreams) {
+    combinedRows.push(`
+        <tr>
+          <td><span class="badge badge-purple">HLS</span></td>
+          <td class="mono">${esc(s.filename)}</td>
+          <td class="mono">${esc(s.host)}</td>
+          <td>${s.prefetchAhead}x prefetch</td>
+          <td>${fmtBytes(s.bytesSent)} (${s.segmentsServed} segs)</td>
+          <td class="speed">${fmtSpeed(s.speedBytesPerSec)}</td>
+          <td>${s.cacheHits} hits / ${s.segmentsServed} segs</td>
+        </tr>`);
+  }
+
+  for (const s of dash.activeStreams) {
+    combinedRows.push(`
+        <tr>
+          <td><span class="badge badge-teal">DASH</span></td>
+          <td class="mono">${esc(s.filename)}</td>
+          <td class="mono">${esc(s.host)}</td>
+          <td>1x stream</td>
+          <td>${fmtBytes(s.bytesSent)} (${s.segmentsServed} segs)</td>
+          <td class="speed">${fmtSpeed(s.speedBytesPerSec)}</td>
+          <td>${s.segmentsServed} segs</td>
+        </tr>`);
+  }
+
+  const activeRows = combinedRows.length
+    ? combinedRows.join('')
+    : `<tr><td colspan="7" class="empty">No active streams right now. Start playback in Stremio (Movy, Easynews, or Debrid) to watch live acceleration.</td></tr>`;
 
   const hostRows = Object.keys(byteRange.hostConcurrency).length
     ? Object.entries(byteRange.hostConcurrency)
@@ -64,7 +106,7 @@ export function renderStatusHtml(
         </tr>`
         )
         .join('')
-    : `<tr><td colspan="4" class="empty">No upstream hosts contacted yet.</td></tr>`;
+    : `<tr><td colspan="4" class="empty">No progressive byte-range upstream hosts contacted yet.</td></tr>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -74,7 +116,7 @@ export function renderStatusHtml(
   <meta http-equiv="refresh" content="3" />
   <title>Multibyte Proxy — Live Accelerator Status</title>
   <style>
-    :root { --bg:#0b1020; --card:#131b31; --border:#243052; --text:#e6edf7; --muted:#8fa2c9; --accent:#4ea1ff; --ok:#2ecc71; --warn:#f39c12; }
+    :root { --bg:#0b1020; --card:#131b31; --border:#243052; --text:#e6edf7; --muted:#8fa2c9; --accent:#4ea1ff; --purple:#b388ff; --teal:#2dd4bf; --ok:#2ecc71; --warn:#f39c12; }
     * { box-sizing:border-box; }
     body { margin:0; padding:24px; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
     .wrap { max-width:1160px; margin:0 auto; }
@@ -84,7 +126,7 @@ export function renderStatusHtml(
     .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; }
     .label { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
     .val { font-size:24px; font-weight:700; margin-top:6px; }
-    .hint { font-size:12px; color:var(--muted); margin-top:4px; }
+    .hint { font-size:12px; color:var(--muted); margin-top:4px; line-height:1.5; }
     .bar { height:6px; background:#1e2947; border-radius:99px; overflow:hidden; margin-top:8px; }
     .bar > div { height:100%; background:var(--accent); }
     table { width:100%; border-collapse:collapse; margin-top:10px; font-size:13px; }
@@ -95,6 +137,8 @@ export function renderStatusHtml(
     .empty { color:var(--muted); text-align:center; padding:18px; }
     .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:11px; font-weight:600; }
     .badge-blue { background:rgba(78,161,255,.15); color:var(--accent); }
+    .badge-purple { background:rgba(179,136,255,.18); color:var(--purple); }
+    .badge-teal { background:rgba(45,212,191,.16); color:var(--teal); }
     .badge-ok { background:rgba(46,204,113,.15); color:var(--ok); }
     .badge-warn { background:rgba(243,156,18,.18); color:var(--warn); }
     section { margin-bottom:20px; }
@@ -105,25 +149,25 @@ export function renderStatusHtml(
   <div class="wrap">
     <h1>Multibyte Proxy — Live Stream Accelerator</h1>
     <div class="sub">
-      MediaFlow-compatible Multi-Connection Byte-Range &amp; HLS Proxy • Uptime: ${Math.floor(uptimeSec / 60)}m ${uptimeSec % 60}s • Auto-refreshes every 3s
+      MediaFlow-compatible Multi-Connection Byte-Range, HLS &amp; DASH Proxy • Uptime: ${Math.floor(uptimeSec / 60)}m ${uptimeSec % 60}s • Auto-refreshes every 3s
     </div>
 
     <div class="grid">
       <div class="card">
         <div class="label">Active Streams</div>
-        <div class="val">${byteRange.activeStreams.length}</div>
-        <div class="hint">Total served: ${byteRange.totalStreamsServed}</div>
+        <div class="val">${totalActiveCount}</div>
+        <div class="hint">Total served: ${totalStreamsServed} (Prog: ${byteRange.totalStreamsServed} • HLS: ${hls.totalStreamsServed} • DASH: ${dash.totalStreamsServed})</div>
       </div>
       <div class="card">
         <div class="label">Total Data Accelerated</div>
-        <div class="val">${fmtBytes(byteRange.totalBytesServed + hls.totalBytesServed)}</div>
-        <div class="hint">Progressive: ${fmtBytes(byteRange.totalBytesServed)} • HLS: ${fmtBytes(hls.totalBytesServed)}</div>
+        <div class="val">${fmtBytes(totalBytesAccelerated)}</div>
+        <div class="hint">Progressive: ${fmtBytes(byteRange.totalBytesServed)} • HLS: ${fmtBytes(hls.totalBytesServed)} • DASH: ${fmtBytes(dash.totalBytesServed)}</div>
       </div>
       <div class="card">
         <div class="label">RAM Ring Buffer</div>
         <div class="val">${fmtBytes(totalRamUsed)}</div>
         <div class="bar"><div style="width:${ramPct}%"></div></div>
-        <div class="hint">Byte-range cap: ${fmtBytes(byteRange.cacheMaxBytes)} (${byteRange.cacheEntries} chunks, ${hitRatio}% hits)</div>
+        <div class="hint">Byte-range: ${byteRange.cacheEntries} chunks (${brHitRatio}% hits) • HLS: ${hls.cachedSegments} segs (${hlsHitRatio}% hits) • Cap: ${fmtBytes(byteRange.cacheMaxBytes)}</div>
       </div>
       <div class="card">
         <div class="label">Tuning Profile</div>
@@ -133,10 +177,10 @@ export function renderStatusHtml(
     </div>
 
     <section class="card">
-      <h2>Active Progressive Streams (Premiumize / Easynews / Direct)</h2>
+      <h2>Active Streams (Movy HLS/DASH • Easynews • Debrid)</h2>
       <table>
         <thead>
-          <tr><th>Mode</th><th>File</th><th>Upstream Host</th><th>Threads</th><th>Transferred</th><th>Avg Speed</th><th>Cache</th></tr>
+          <tr><th>Mode</th><th>File</th><th>Upstream Host</th><th>Concurrency</th><th>Transferred</th><th>Avg Speed</th><th>Cache / Segments</th></tr>
         </thead>
         <tbody>${activeRows}</tbody>
       </table>
@@ -155,9 +199,21 @@ export function renderStatusHtml(
     <section class="card">
       <h2>HLS Multi-Segment Prefetcher (Movy / Direct HLS)</h2>
       <div class="hint">
+        Active Sessions: <strong>${hls.activeStreams.length}</strong> •
         Cached Segments: <strong>${hls.cachedSegments}</strong> (${fmtBytes(hls.cachedBytes)}) •
         Tracked Playlists: <strong>${hls.trackedPlaylists}</strong> •
-        Cache Hits: <strong>${hls.hits}</strong> • Misses: <strong>${hls.misses}</strong>
+        Cache Hits: <strong>${hls.hits}</strong> • Misses: <strong>${hls.misses}</strong> (${hlsHitRatio}% hit rate) •
+        Total Served: <strong>${fmtBytes(hls.totalBytesServed)}</strong>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>MPEG-DASH Proxy (Movy / Direct DASH)</h2>
+      <div class="hint">
+        Active Sessions: <strong>${dash.activeStreams.length}</strong> •
+        Manifests Rewritten: <strong>${dash.manifestsServed}</strong> •
+        Segments Served: <strong>${dash.segmentsServed}</strong> •
+        Total Served: <strong>${fmtBytes(dash.totalBytesServed)}</strong>
       </div>
     </section>
   </div>

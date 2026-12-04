@@ -222,6 +222,9 @@ export function buildGeneratedProxyUrl(
       }
     }
   }
+  if (safeFilename && (isHls || isDash)) {
+    params.set('fn', safeFilename);
+  }
   for (const [k, v] of Object.entries(reqHeaders)) {
     if (v) params.set(`h_${k}`, v);
   }
@@ -316,7 +319,9 @@ export function resolveIncomingProxyRequest(
       destinationUrl: unwrapped.url,
       requestHeaders: unwrapped.headers,
       responseHeaders,
-      filename: extractFilenameFromPath(parsedUrl.pathname),
+      filename:
+        sanitizeFilename(parsedUrl.searchParams.get('fn') || undefined) ||
+        extractFilenameFromPath(parsedUrl.pathname),
       authenticatedByToken: false,
     },
   };

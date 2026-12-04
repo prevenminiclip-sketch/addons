@@ -31,6 +31,8 @@ Stremio (TV / Mobile / Desktop / Web)
 
 ## 1-Click Portainer Deployment
 
+> For the complete step-by-step fresh-server guide (including Ranked Stream Expressions, emoji-free formatter templates, Stremio addon ordering, and disaster recovery), see [`INSTALL.md`](INSTALL.md).
+
 ### Step 1: Generate Required Secrets
 You need two secrets before deploying:
 1. **`AIOSTREAMS_SECRET_KEY`** (64-character hex string — never change after first run):
@@ -81,11 +83,7 @@ Under **Addons** ➔ **Custom Addon** (paste one of these internal loopback URLs
 Under **Proxy**:
 * **Enable Proxy**: `On`
 * **Proxy Service**: **MediaFlow**
-* **URL** (internal loopback for instant URL generation):
-  ```text
-  http://127.0.0.1:8888
-  ```
-* **Public URL** (the HTTPS endpoint your TV/Stremio connects to):
+* **URL** & **Public URL** (must both use the public HTTPS proxy domain — do **not** use `http://127.0.0.1:8888`, which AIOStreams' SSRF check rejects):
   ```text
   https://proxy.your-subdomain.duckdns.org
   ```
@@ -133,6 +131,8 @@ You can still install Movy providers directly in Stremio without AIOStreams:
 
 ```text
 movy-stremio-addon/
+├── INSTALL.md                      # Complete fresh-server installation & AIOStreams setup guide
+├── AGENTS.md                       # Live architecture & troubleshooting runbook
 ├── portainer-stack.yml             # 1-Click 4-service Portainer stack (AIOStreams + Proxy + Movy + Caddy)
 ├── docker-compose.yml              # Local build full stack Compose
 ├── entrypoint-caddy.sh             # Wildcard DuckDNS DNS-01 SSL + path-fallback router

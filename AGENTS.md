@@ -105,17 +105,16 @@ Configured via **Sorting → Global** (applies to Movies, Series, and Anime):
 
 **Name Template:**
 ```text
-{stream.type::=p2p["[P2P] "||""]}{?[{service.shortName}?}{service.cached["+] "||"] "]}{addon.name}{stream.library[" (Library)"||""]}
+{service.name::exists["{service.name}"||"{addon.name}"]}{service.name::exists::and::service.cached::isfalse[" (Uncached)"||""]}{stream.library[" (Library)"||""]}
 {?{stream.resolution}?}
 ```
 
 **Description Template:**
 ```text
-Video: {stream.resolution::exists["{stream.resolution}"||"Unknown"]}{stream.visualTags::exists[" | {stream.visualTags::join(', ')}"||""]}{? | {stream.quality}?}{? | {stream.encode}?}
+{stream.visualTags::exists::or::stream.quality::exists::or::stream.encode::exists["Video: "||""]}{?{stream.visualTags::join(', ')}?}{stream.visualTags::exists::and::stream.quality::exists[" | "||""]}{?{stream.quality}?}{stream.visualTags::exists::and::stream.encode::exists::or::stream.quality::exists::and::stream.encode::exists[" | "||""]}{?{stream.encode}?}
 {stream.audioTags::exists::or::stream.audioChannels::exists["Audio: "||""]}{?{stream.audioTags::join(', ')}?}{stream.audioTags::exists::and::stream.audioChannels::exists[" "||""]}{?{stream.audioChannels::join(', ')}?}
 Size: {stream.size::>0["{stream.size::sbytes}"||"Unknown"]}{stream.bitrate::>0[" ({stream.bitrate::sbitrate})"||""]}{stream.duration::>0[" | {stream.duration::time}"||""]}{stream.seeders::>0[" | Seeders: {stream.seeders}"||""]}{? | {stream.indexer}?}
 {stream.languages::exists["Lang: {stream.languages::join(', ')}"||""]}{stream.languages::exists::and::stream.subtitles::exists[" | "||""]}{stream.subtitles::exists["Sub: {stream.subtitles::join(', ')}"||""]}
-{stream.filename::exists["{stream.filename}"||"{?{stream.folderName}?}"]}
 {?{stream.message}?}
 ```
 

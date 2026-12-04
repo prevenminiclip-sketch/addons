@@ -116,12 +116,19 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
             uptimeSec,
             byteRange: byteRange.getMetrics(),
             hls: hls.getMetrics(),
+            dash: dash.getMetrics(),
           });
         }
         return sendHtml(
           res,
           200,
-          renderStatusHtml(config, byteRange.getMetrics(), hls.getMetrics(), uptimeSec)
+          renderStatusHtml(
+            config,
+            byteRange.getMetrics(),
+            hls.getMetrics(),
+            dash.getMetrics(),
+            uptimeSec
+          )
         );
       }
 
@@ -232,7 +239,8 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
           resolved.data.destinationUrl,
           resolved.data.requestHeaders,
           proxyBase,
-          resolved.data.authenticatedByToken
+          resolved.data.authenticatedByToken,
+          resolved.data.filename
         );
         return;
       }
@@ -253,7 +261,8 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
           res,
           resolved.data.destinationUrl,
           resolved.data.requestHeaders,
-          proxyBase
+          proxyBase,
+          resolved.data.filename
         );
         return;
       }
@@ -277,7 +286,8 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
             destinationUrl,
             requestHeaders,
             proxyBase,
-            authenticatedByToken
+            authenticatedByToken,
+            filename
           );
           return;
         }
@@ -288,7 +298,8 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
             res,
             destinationUrl,
             requestHeaders,
-            proxyBase
+            proxyBase,
+            filename
           );
           return;
         }
@@ -311,7 +322,8 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
             destinationUrl,
             requestHeaders,
             proxyBase,
-            authenticatedByToken
+            authenticatedByToken,
+            filename
           );
         } else if (outcome === 'DELEGATE_DASH') {
           const proxyBase = getRequestBaseUrl(req, config);
@@ -320,7 +332,8 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
             res,
             destinationUrl,
             requestHeaders,
-            proxyBase
+            proxyBase,
+            filename
           );
         }
         return;
@@ -343,7 +356,7 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
   server.headersTimeout = 60000;
   server.keepAliveTimeout = 65000;
 
-  return { server, config, byteRange, hls };
+  return { server, config, byteRange, hls, dash };
 }
 
 if (require.main === module) {
@@ -359,7 +372,9 @@ if (require.main === module) {
     console.log(
       `🔒 API Password:      ${config.apiPassword ? 'Enabled' : 'Disabled (Open mode)'}`
     );
-    console.log(`🔗 AIOStreams Proxy:  Select MediaFlow -> URL http://127.0.0.1:${config.port}`);
+    console.log(
+      `🔗 AIOStreams Proxy:  Select MediaFlow -> Public HTTPS URL (${config.publicUrl || 'https://proxy.<DOMAIN>'})`
+    );
     console.log(`====================================================`);
   });
 }

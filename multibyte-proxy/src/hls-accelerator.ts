@@ -10,13 +10,92 @@ interface CachedSegment {
   fetchedAt: number;
 }
 
+export interface ActiveHlsSession {
+  id: string;
+  mode: 'hls';
+  filename: string;
+  host: string;
+  bytesSent: number;
+  segmentsServed: number;
+  cacheHits: number;
+  prefetchAhead: number;
+  startedAt: number;
+  lastActivityAt: number;
+  speedBytesPerSec: number;
+}
+
+interface InternalHlsSession extends ActiveHlsSession {
+  samples: Array<{ ts: number; bytes: number }>;
+}
+
 export interface HlsMetrics {
+  activeStreams: ActiveHlsSession[];
+  totalStreamsServed: number;
   cachedSegments: number;
   cachedBytes: number;
   trackedPlaylists: number;
   hits: number;
   misses: number;
   totalBytesServed: number;
+}
+
+const ACTIVE_SESSION_TTL_MS = 30_000;
+const MAX_ACTIVE_SESSIONS = 64;
+
+function isFullSegmentRange(rangeHeader?: string): boolean {
+  if (!rangeHeader) return true;
+  return /^bytes=0-\s*$/i.test(rangeHeader.trim());
+}
+
+function parseSingleByteRange(
+  rangeHeader: string,
+  totalSize: number
+): { start: number; end: number } | null {
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!m) return null;
+  const rawStart = m[1];
+  const rawEnd = m[2];
+  if (!rawStart && !rawEnd) return null;
+  if (!rawStart && rawEnd) {
+    const suffix = parseInt(rawEnd, 10);
+    if (!Number.isFinite(suffix) || suffix <= 0 || totalSize <= 0) return null;
+    const start = Math.max(0, totalSize - suffix);
+    return { start, end: totalSize - 1 };
+  }
+  const start = parseInt(rawStart, 10);
+  const end = rawEnd ? Math.min(parseInt(rawEnd, 10), totalSize - 1) : totalSize - 1;
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    start < 0 ||
+    start >= totalSize ||
+    end < start
+  ) {
+    return null;
+  }
+  return { start, end };
+}
+
+function extractHost(urlStr: string): string {
+  try {
+    return new URL(urlStr).hostname || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+function deriveFallbackLabel(urlStr: string): string {
+  try {
+    const u = new URL(urlStr);
+    const parts = u.pathname.split('/').filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last && last.length >= 4 && !/^(seg|chunk|stream|index|master|manifest)/i.test(last)) {
+      return `${u.hostname}/${last}`.slice(0, 120);
+    }
+    return `HLS (${u.hostname})`;
+  } catch {
+    return 'HLS Stream';
+  }
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -60,14 +139,119 @@ function getHeaderCI(headers: Record<string, string>, name: string): string | un
 export class HlsAccelerator {
   private segmentIndexMap = new Map<string, { playlistKey: string; index: number }>();
   private playlistSegments = new Map<string, string[]>();
+  private playlistFilenames = new Map<string, string>();
   private cache = new Map<string, CachedSegment>();
   private inFlight = new Map<string, Promise<{ data: Buffer; contentType: string } | null>>();
+  private activeSessions = new Map<string, InternalHlsSession>();
+  private sessionSeq = 0;
+  private totalStreamsServed = 0;
   private cachedBytes = 0;
   private hits = 0;
   private misses = 0;
   private totalBytesServed = 0;
 
   constructor(private readonly config: ProxyConfig) {}
+
+  private pruneExpiredSessions(now: number): void {
+    for (const [key, session] of this.activeSessions.entries()) {
+      if (now - session.lastActivityAt > ACTIVE_SESSION_TTL_MS) {
+        this.activeSessions.delete(key);
+      }
+    }
+  }
+
+  private computeSessionSpeed(session: InternalHlsSession, now: number): number {
+    const cutoff = now - ACTIVE_SESSION_TTL_MS;
+    while (session.samples.length > 0 && session.samples[0].ts < cutoff) {
+      session.samples.shift();
+    }
+    if (session.samples.length === 0) {
+      const elapsedSec = Math.max(0.25, (session.lastActivityAt - session.startedAt) / 1000);
+      return Math.round(session.bytesSent / elapsedSec);
+    }
+    let windowBytes = 0;
+    for (const sample of session.samples) {
+      windowBytes += sample.bytes;
+    }
+    const windowSpanSec = Math.max(0.25, (now - session.samples[0].ts) / 1000);
+    return Math.round(windowBytes / windowSpanSec);
+  }
+
+  private recordSessionActivity(
+    targetUrl: string,
+    filename: string | undefined,
+    bytes: number,
+    opts: { isSegment?: boolean; wasCacheHit?: boolean } = {}
+  ): void {
+    const now = Date.now();
+    this.pruneExpiredSessions(now);
+
+    const meta = this.segmentIndexMap.get(targetUrl);
+    const resolvedFilename =
+      filename || (meta ? this.playlistFilenames.get(meta.playlistKey) : undefined);
+    const host = extractHost(targetUrl);
+
+    let key: string;
+    let displayName: string;
+    if (resolvedFilename) {
+      key = `fn:${resolvedFilename}`;
+      displayName = resolvedFilename;
+    } else if (meta) {
+      key = `pl:${meta.playlistKey}`;
+      displayName = deriveFallbackLabel(meta.playlistKey);
+    } else {
+      key = `host:${host}`;
+      displayName = deriveFallbackLabel(targetUrl);
+    }
+
+    let session = this.activeSessions.get(key);
+    if (!session) {
+      while (this.activeSessions.size >= MAX_ACTIVE_SESSIONS) {
+        const oldestKey = this.activeSessions.keys().next().value;
+        if (!oldestKey) break;
+        this.activeSessions.delete(oldestKey);
+      }
+      session = {
+        id: `hls-${++this.sessionSeq}`,
+        mode: 'hls',
+        filename: displayName,
+        host,
+        bytesSent: 0,
+        segmentsServed: 0,
+        cacheHits: 0,
+        prefetchAhead: this.config.hlsPrefetchAhead,
+        startedAt: now,
+        lastActivityAt: now,
+        speedBytesPerSec: 0,
+        samples: [],
+      };
+      this.activeSessions.set(key, session);
+      this.totalStreamsServed++;
+    } else {
+      // Refresh LRU insertion order
+      this.activeSessions.delete(key);
+      this.activeSessions.set(key, session);
+    }
+
+    session.lastActivityAt = now;
+    if (opts.isSegment || session.host === 'unknown') {
+      session.host = host;
+    }
+    if (resolvedFilename) {
+      session.filename = resolvedFilename;
+    }
+    if (bytes > 0) {
+      session.bytesSent += bytes;
+      session.samples.push({ ts: now, bytes });
+    }
+    if (opts.isSegment) {
+      session.segmentsServed++;
+      if (opts.wasCacheHit) {
+        session.cacheHits++;
+      }
+    }
+    session.speedBytesPerSec = this.computeSessionSpeed(session, now);
+  }
 
   public getHeadersForUrl(
     url: string,
@@ -112,9 +296,12 @@ export class HlsAccelerator {
     return h;
   }
 
-  public registerPlaylist(playlistUrl: string, segmentUrls: string[]): void {
+  public registerPlaylist(playlistUrl: string, segmentUrls: string[], filename?: string): void {
     if (!segmentUrls.length) return;
     this.playlistSegments.set(playlistUrl, segmentUrls);
+    if (filename) {
+      this.playlistFilenames.set(playlistUrl, filename);
+    }
     for (let i = 0; i < segmentUrls.length; i++) {
       this.segmentIndexMap.set(segmentUrls[i], { playlistKey: playlistUrl, index: i });
     }
@@ -125,6 +312,7 @@ export class HlsAccelerator {
         const oldSegs = this.playlistSegments.get(oldestKey) || [];
         for (const s of oldSegs) this.segmentIndexMap.delete(s);
         this.playlistSegments.delete(oldestKey);
+        this.playlistFilenames.delete(oldestKey);
       }
     }
   }
@@ -135,52 +323,112 @@ export class HlsAccelerator {
     targetUrl: string,
     customHeaders: Record<string, string>,
     proxyBaseUrl: string,
-    useEncryptedTokens: boolean
+    useEncryptedTokens: boolean,
+    filename?: string
   ): Promise<void> {
     const isM3u8Path =
       targetUrl.split('?')[0].toLowerCase().endsWith('.m3u8') ||
       (req.url || '').split('?')[0].toLowerCase().endsWith('.m3u8');
     const rangeHeader = req.headers['range'] as string | undefined;
 
-    // Fast-path: Serve full video segments from multi-connection RAM prefetcher
-    if (!isM3u8Path && !rangeHeader && req.method !== 'HEAD') {
-      const cached = await this.getSegment(targetUrl, customHeaders);
-      if (cached) {
-        // Safety guard: if an extensionless URL turned out to be an HLS playlist, rewrite it instead of serving raw
-        if (cached.isPlaylist) {
-          const rewritten = this.rewritePlaylist(
-            cached.data.toString('utf8'),
-            cached.finalUrl || targetUrl,
-            customHeaders,
-            proxyBaseUrl,
-            useEncryptedTokens
-          );
-          const bodyBuf = Buffer.from(rewritten, 'utf8');
-          this.totalBytesServed += bodyBuf.byteLength;
-          res.writeHead(200, {
-            ...CORS_HEADERS,
-            'Content-Type': 'application/vnd.apple.mpegurl',
-            'Content-Length': bodyBuf.byteLength,
-            'Cache-Control': 'no-cache',
+    // Fast-path: Serve full video segments (including Range: bytes=0- from mpv/ExoPlayer/Stremio Desktop)
+    // from multi-connection RAM prefetcher
+    if (!isM3u8Path && req.method !== 'HEAD') {
+      if (isFullSegmentRange(rangeHeader)) {
+        const cached = await this.getSegment(targetUrl, customHeaders);
+        if (cached) {
+          // Safety guard: if an extensionless URL turned out to be an HLS playlist, rewrite it instead of serving raw
+          if (cached.isPlaylist) {
+            const finalPlUrl = cached.finalUrl || targetUrl;
+            const rewritten = this.rewritePlaylist(
+              cached.data.toString('utf8'),
+              finalPlUrl,
+              customHeaders,
+              proxyBaseUrl,
+              useEncryptedTokens,
+              filename
+            );
+            const bodyBuf = Buffer.from(rewritten, 'utf8');
+            this.totalBytesServed += bodyBuf.byteLength;
+            this.recordSessionActivity(finalPlUrl, filename, bodyBuf.byteLength, { isSegment: false });
+            res.writeHead(200, {
+              ...CORS_HEADERS,
+              'Content-Type': 'application/vnd.apple.mpegurl',
+              'Content-Length': bodyBuf.byteLength,
+              'Cache-Control': 'no-cache',
+            });
+            res.end(bodyBuf);
+            return;
+          }
+
+          const total = cached.data.byteLength;
+          this.totalBytesServed += total;
+          this.recordSessionActivity(targetUrl, filename, total, {
+            isSegment: true,
+            wasCacheHit: cached.fromCache,
           });
-          res.end(bodyBuf);
+
+          if (rangeHeader && total > 0) {
+            res.writeHead(206, {
+              ...CORS_HEADERS,
+              'Content-Type': cached.contentType || 'video/mp4',
+              'Content-Length': total,
+              'Content-Range': `bytes 0-${total - 1}/${total}`,
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'public, max-age=3600',
+            });
+          } else {
+            res.writeHead(200, {
+              ...CORS_HEADERS,
+              'Content-Type': cached.contentType || 'video/mp4',
+              'Content-Length': total,
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'public, max-age=3600',
+            });
+          }
+          res.end(cached.data);
           return;
         }
-        this.totalBytesServed += cached.data.byteLength;
-        res.writeHead(200, {
-          ...CORS_HEADERS,
-          'Content-Type': cached.contentType || 'video/mp4',
-          'Content-Length': cached.data.byteLength,
-          'Accept-Ranges': 'bytes',
-          'Cache-Control': 'public, max-age=3600',
-        });
-        res.end(cached.data);
-        return;
+      } else if (rangeHeader) {
+        // Bounded/partial Range request (e.g. #EXT-X-BYTERANGE or seek):
+        // Serve instantaneously from RAM if segment is already cached; otherwise stream upstream
+        // (avoids buffering huge single-file BYTERANGE backing blobs into RAM).
+        const existing = this.cache.get(targetUrl);
+        if (existing && Date.now() - existing.fetchedAt < this.config.hlsTtlMs) {
+          const total = existing.data.byteLength;
+          const parsed = parseSingleByteRange(rangeHeader, total);
+          if (!parsed) {
+            res.writeHead(416, {
+              ...CORS_HEADERS,
+              'Content-Range': `bytes */${total}`,
+            });
+            res.end();
+            return;
+          }
+          const slice = existing.data.subarray(parsed.start, parsed.end + 1);
+          this.hits++;
+          this.triggerPrefetch(targetUrl, customHeaders);
+          this.totalBytesServed += slice.byteLength;
+          this.recordSessionActivity(targetUrl, filename, slice.byteLength, {
+            isSegment: true,
+            wasCacheHit: true,
+          });
+          res.writeHead(206, {
+            ...CORS_HEADERS,
+            'Content-Type': existing.contentType || 'video/mp4',
+            'Content-Length': slice.byteLength,
+            'Content-Range': `bytes ${parsed.start}-${parsed.end}/${total}`,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'public, max-age=3600',
+          });
+          res.end(slice);
+          return;
+        }
       }
     }
 
     const upstreamHeaders = this.getHeadersForUrl(targetUrl, customHeaders);
-    if (rangeHeader) {
+    if (rangeHeader && !isM3u8Path) {
       upstreamHeaders['Range'] = rangeHeader;
     }
 
@@ -217,11 +465,13 @@ export class HlsAccelerator {
           finalTargetUrl,
           customHeaders,
           proxyBaseUrl,
-          useEncryptedTokens
+          useEncryptedTokens,
+          filename
         );
 
         const bodyBuf = Buffer.from(rewritten, 'utf8');
         this.totalBytesServed += bodyBuf.byteLength;
+        this.recordSessionActivity(finalTargetUrl, filename, bodyBuf.byteLength, { isSegment: false });
         res.writeHead(200, {
           ...CORS_HEADERS,
           'Content-Type': 'application/vnd.apple.mpegurl',
@@ -275,6 +525,7 @@ export class HlsAccelerator {
         return;
       }
 
+      let countedSegment = false;
       let stallTimer = setTimeout(() => {
         upstreamRes.destroy();
         res.destroy();
@@ -287,6 +538,11 @@ export class HlsAccelerator {
           res.destroy();
         }, this.config.stallTimeoutMs);
         this.totalBytesServed += chunk.byteLength;
+        this.recordSessionActivity(targetUrl, filename, chunk.byteLength, {
+          isSegment: !isPlaylist && !countedSegment,
+          wasCacheHit: false,
+        });
+        if (!isPlaylist) countedSegment = true;
       });
       upstreamRes.stream.on('end', () => clearTimeout(stallTimer));
       upstreamRes.stream.on('error', () => clearTimeout(stallTimer));
@@ -307,7 +563,8 @@ export class HlsAccelerator {
     finalTargetUrl: string,
     customHeaders: Record<string, string>,
     proxyBaseUrl: string,
-    useEncryptedTokens: boolean
+    useEncryptedTokens: boolean,
+    filename?: string
   ): string {
     // Register media segments for parallel background prefetching
     if (text.includes('#EXTINF:')) {
@@ -321,7 +578,7 @@ export class HlsAccelerator {
         }
       }
       if (segUrls.length > 0) {
-        this.registerPlaylist(finalTargetUrl, segUrls);
+        this.registerPlaylist(finalTargetUrl, segUrls, filename);
       }
     }
 
@@ -331,6 +588,7 @@ export class HlsAccelerator {
           {
             d: absUrl,
             h: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
+            fn: filename || undefined,
           },
           this.config.apiPassword
         );
@@ -339,7 +597,8 @@ export class HlsAccelerator {
       const enc = Buffer.from(absUrl, 'utf8').toString('base64url');
       const ref = getHeaderCI(customHeaders, 'referer');
       const refQ = ref ? `&ref=${Buffer.from(ref, 'utf8').toString('base64url')}` : '';
-      return `${proxyBaseUrl}/proxy/hls/${pathSuffix}?d=${enc}${refQ}`;
+      const fnQ = filename ? `&fn=${encodeURIComponent(filename)}` : '';
+      return `${proxyBaseUrl}/proxy/hls/${pathSuffix}?d=${enc}${refQ}${fnQ}`;
     };
 
     let expectVariantPlaylist = false;
@@ -407,14 +666,20 @@ export class HlsAccelerator {
   private async getSegment(
     url: string,
     customHeaders: Record<string, string>
-  ): Promise<{ data: Buffer; contentType: string; isPlaylist?: boolean; finalUrl?: string } | null> {
+  ): Promise<{
+    data: Buffer;
+    contentType: string;
+    fromCache: boolean;
+    isPlaylist?: boolean;
+    finalUrl?: string;
+  } | null> {
     const now = Date.now();
     const cached = this.cache.get(url);
     if (cached) {
       if (now - cached.fetchedAt < this.config.hlsTtlMs) {
         this.hits++;
         this.triggerPrefetch(url, customHeaders);
-        return { data: cached.data, contentType: cached.contentType };
+        return { data: cached.data, contentType: cached.contentType, fromCache: true };
       }
       this.deleteCached(url);
     }
@@ -424,7 +689,7 @@ export class HlsAccelerator {
       if (result) {
         this.hits++;
         this.triggerPrefetch(url, customHeaders);
-        return result;
+        return { ...result, fromCache: true };
       }
     }
 
@@ -434,7 +699,7 @@ export class HlsAccelerator {
       this.storeInCache(url, result);
       this.triggerPrefetch(url, customHeaders);
     }
-    return result;
+    return result ? { ...result, fromCache: false } : null;
   }
 
   private triggerPrefetch(currentUrl: string, customHeaders: Record<string, string>): void {
@@ -542,7 +807,27 @@ export class HlsAccelerator {
   }
 
   public getMetrics(): HlsMetrics {
+    const now = Date.now();
+    this.pruneExpiredSessions(now);
+    const activeStreams: ActiveHlsSession[] = [];
+    for (const s of this.activeSessions.values()) {
+      activeStreams.push({
+        id: s.id,
+        mode: 'hls',
+        filename: s.filename,
+        host: s.host,
+        bytesSent: s.bytesSent,
+        segmentsServed: s.segmentsServed,
+        cacheHits: s.cacheHits,
+        prefetchAhead: s.prefetchAhead,
+        startedAt: s.startedAt,
+        lastActivityAt: s.lastActivityAt,
+        speedBytesPerSec: this.computeSessionSpeed(s, now),
+      });
+    }
     return {
+      activeStreams,
+      totalStreamsServed: this.totalStreamsServed,
       cachedSegments: this.cache.size,
       cachedBytes: this.cachedBytes,
       trackedPlaylists: this.playlistSegments.size,
