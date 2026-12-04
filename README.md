@@ -116,6 +116,27 @@ Defaults use the **Balanced Profile** (safe for Raspberry Pi, NAS, and 2–4 GB 
 
 ---
 
+## Home Assistant Integration (HACS)
+
+This repository includes a zero-dependency **Home Assistant Custom Integration** (`custom_components/stremio_stack`) grouped under a single **Stremio Stack** device with 9 metric sensors, up to 5 binary sensors (live streaming state, container connectivity, upstream rate-limit alerts), a manual refresh button, GUI Config/Options/Reconfigure flows, and redacted Diagnostics.
+
+### Install via HACS (Recommended)
+1. In Home Assistant, open **HACS** → **⋮ (top right)** → **Custom repositories**.
+2. Add Repository URL `https://github.com/prevenminiclip-sketch/addons` with Category **Integration**, then click **Add**.
+3. Search for **Stremio Stack** in HACS, click **Download**, and restart Home Assistant.
+4. Go to **Settings → Devices & Services → + Add Integration → Stremio Stack**.
+5. Enter your **Multibyte Proxy URL** (e.g., `http://<server-LAN-IP>:8888` or `https://proxy.<DOMAIN>`), plus optional **AIOStreams URL** (`:3080`) and **Movy Addon URL** (`:7000`).
+
+### Manual Installation
+Copy `custom_components/stremio_stack/` into your Home Assistant `<config>/custom_components/stremio_stack/` directory, restart Home Assistant, and add **Stremio Stack** under **Settings → Devices & Services**.
+
+### Entities Provided
+* **Sensors:** `Active streams`, `Now playing`, `Live throughput` (`Mbit/s`), `Total data accelerated` (`GB`), `RAM buffer used` (`MB`), `Cache hit ratio` (`%`), `Total streams served`, `Proxy uptime` (`s`), `Host backoffs`
+* **Binary Sensors:** `Streaming`, `Multibyte Proxy online`, `AIOStreams online` *(optional)*, `Movy Addon online` *(optional)*, `Upstream rate limited`
+* **Button:** `Refresh metrics`
+
+---
+
 ## Direct Standalone Stremio Tabs (Optional)
 
 You can still install Movy providers directly in Stremio without AIOStreams:
@@ -131,6 +152,9 @@ You can still install Movy providers directly in Stremio without AIOStreams:
 
 ```text
 movy-stremio-addon/
+├── hacs.json                       # HACS metadata for Home Assistant custom repository
+├── custom_components/stremio_stack/ # HACS Home Assistant integration (sensors, binary sensors, button, config/options flow)
+├── tests/                          # Automated pytest suite (edge cases + live Node proxy E2E)
 ├── INSTALL.md                      # Complete fresh-server installation & AIOStreams setup guide
 ├── AGENTS.md                       # Live architecture & troubleshooting runbook
 ├── portainer-stack.yml             # 1-Click 4-service Portainer stack (AIOStreams + Proxy + Movy + Caddy)

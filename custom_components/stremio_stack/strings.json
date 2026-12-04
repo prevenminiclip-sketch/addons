@@ -1,0 +1,134 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Stremio Stack",
+        "description": "Enter your Multibyte Proxy URL (required) and optional AIOStreams / Movy Addon URLs to monitor live streaming metrics and container health.",
+        "data": {
+          "name": "Device name",
+          "proxy_url": "Multibyte Proxy URL",
+          "aiostreams_url": "AIOStreams URL (optional)",
+          "movy_url": "Movy Addon URL (optional)",
+          "scan_interval": "Polling interval (seconds)",
+          "verify_ssl": "Verify SSL certificates"
+        },
+        "data_description": {
+          "proxy_url": "Base URL of multibyte-proxy, e.g. http://192.168.1.50:8888 or https://proxy.example.duckdns.org",
+          "aiostreams_url": "Optional base URL of AIOStreams, e.g. http://192.168.1.50:3080",
+          "movy_url": "Optional base URL of Movy Addon, e.g. http://192.168.1.50:7000",
+          "scan_interval": "How often to poll /metrics and health endpoints (5 to 300 seconds)",
+          "verify_ssl": "Disable only if using a self-signed LAN certificate"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Stremio Stack",
+        "description": "Update the Multibyte Proxy URL or optional service endpoints for this Stremio Stack instance.",
+        "data": {
+          "name": "Device name",
+          "proxy_url": "Multibyte Proxy URL",
+          "aiostreams_url": "AIOStreams URL (optional)",
+          "movy_url": "Movy Addon URL (optional)",
+          "scan_interval": "Polling interval (seconds)",
+          "verify_ssl": "Verify SSL certificates"
+        },
+        "data_description": {
+          "proxy_url": "Base URL of multibyte-proxy, e.g. http://192.168.1.50:8888 or https://proxy.example.duckdns.org",
+          "aiostreams_url": "Leave blank to disable AIOStreams online monitoring",
+          "movy_url": "Leave blank to disable Movy Addon online monitoring",
+          "scan_interval": "How often to poll /metrics and health endpoints (5 to 300 seconds)",
+          "verify_ssl": "Disable only if using a self-signed LAN certificate"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to Multibyte Proxy. Check the URL, port, and network reachability.",
+      "invalid_response": "The endpoint did not return valid Multibyte Proxy /metrics JSON.",
+      "invalid_scan_interval": "Polling interval must be between 5 and 300 seconds.",
+      "invalid_url": "Enter a valid http:// or https:// base URL without query parameters.",
+      "timeout": "Timed out waiting for Multibyte Proxy to respond.",
+      "unknown": "Unexpected error while validating the Stremio Stack connection."
+    },
+    "abort": {
+      "already_configured": "This Multibyte Proxy instance is already configured.",
+      "reconfigure_failed": "Could not locate the configuration entry to reconfigure.",
+      "reconfigure_successful": "Stremio Stack configuration updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Stremio Stack Options",
+        "description": "Update optional service health checks, polling interval, or SSL verification.",
+        "data": {
+          "aiostreams_url": "AIOStreams URL (optional)",
+          "movy_url": "Movy Addon URL (optional)",
+          "scan_interval": "Polling interval (seconds)",
+          "verify_ssl": "Verify SSL certificates"
+        },
+        "data_description": {
+          "aiostreams_url": "Leave blank to disable AIOStreams online monitoring",
+          "movy_url": "Leave blank to disable Movy Addon online monitoring",
+          "scan_interval": "How often to poll /metrics and health endpoints (5 to 300 seconds)",
+          "verify_ssl": "Disable only if using a self-signed LAN certificate"
+        }
+      }
+    },
+    "error": {
+      "invalid_scan_interval": "Polling interval must be between 5 and 300 seconds.",
+      "invalid_url": "Enter a valid http:// or https:// base URL without query parameters."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "active_streams": {
+        "name": "Active streams"
+      },
+      "now_playing": {
+        "name": "Now playing"
+      },
+      "live_throughput": {
+        "name": "Live throughput"
+      },
+      "total_data_accelerated": {
+        "name": "Total data accelerated"
+      },
+      "ram_buffer_used": {
+        "name": "RAM buffer used"
+      },
+      "cache_hit_ratio": {
+        "name": "Cache hit ratio"
+      },
+      "total_streams_served": {
+        "name": "Total streams served"
+      },
+      "proxy_uptime": {
+        "name": "Proxy uptime"
+      },
+      "host_backoffs": {
+        "name": "Host backoffs"
+      }
+    },
+    "binary_sensor": {
+      "streaming": {
+        "name": "Streaming"
+      },
+      "proxy_online": {
+        "name": "Multibyte Proxy online"
+      },
+      "aiostreams_online": {
+        "name": "AIOStreams online"
+      },
+      "movy_online": {
+        "name": "Movy Addon online"
+      },
+      "upstream_rate_limited": {
+        "name": "Upstream rate limited"
+      }
+    },
+    "button": {
+      "refresh_metrics": {
+        "name": "Refresh metrics"
+      }
+    }
+  }
+}

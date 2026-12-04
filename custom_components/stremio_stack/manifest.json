@@ -1,0 +1,12 @@
+{
+  "domain": "stremio_stack",
+  "name": "Stremio Stack",
+  "codeowners": ["@prevenminiclip-sketch"],
+  "config_flow": true,
+  "documentation": "https://github.com/prevenminiclip-sketch/addons",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/prevenminiclip-sketch/addons/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

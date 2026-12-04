@@ -205,5 +205,30 @@ Keep these **two items** backed up safely:
 
 ---
 
+## Step 7 — Home Assistant Integration (Optional, HACS)
+
+This repository is also a ready-to-install **HACS Custom Repository** (`custom_components/stremio_stack`, zero external pip dependencies).
+
+### Install via HACS
+1. Open **Home Assistant → HACS → ⋮ → Custom repositories**.
+2. Add `https://github.com/prevenminiclip-sketch/addons` with Category **Integration**.
+3. Search for **Stremio Stack**, click **Download**, and restart Home Assistant.
+4. Go to **Settings → Devices & Services → + Add Integration → Stremio Stack**.
+5. Fill in:
+   - **Multibyte Proxy URL (required):** `http://<server-LAN-IP>:8888` *(or `https://proxy.<DOMAIN>`)*
+   - **AIOStreams URL (optional):** `http://<server-LAN-IP>:3080` *(enables `AIOStreams online` sensor)*
+   - **Movy Addon URL (optional):** `http://<server-LAN-IP>:7000` *(enables `Movy Addon online` sensor)*
+   - **Polling interval:** `10` seconds (`5`–`300`)
+   - **Verify SSL certificates:** On *(disable only for self-signed LAN certificates)*
+
+*(Manual install: copy `custom_components/stremio_stack` into `<ha-config>/custom_components/stremio_stack` and restart Home Assistant.)*
+
+**What you get under one Stremio Stack device:**
+- **Sensors:** Active streams, Now playing, Live throughput (`Mbit/s`), Total data accelerated (`GB`), RAM buffer used (`MB`), Cache hit ratio (`%`), Total streams served, Proxy uptime (`s`), Host backoffs
+- **Binary Sensors:** Streaming (`running`), Multibyte Proxy online, AIOStreams online, Movy Addon online, Upstream rate limited (`problem`)
+- **Button:** Refresh metrics *(plus redacted Diagnostics export and Options/Reconfigure GUI flows)*
+
+---
+
 ## Troubleshooting Quick Reference
 For detailed layer-by-layer diagnostics (Caddy TLS, Movy `/debug` prober, Multibyte Proxy `/status`, Easynews/Debrid errors, and known gotchas), see [`AGENTS.md`](AGENTS.md).

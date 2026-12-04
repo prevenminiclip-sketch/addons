@@ -3,3 +3,8 @@ dist
 npm-debug.log
 .git
 .env
+custom_components
+tests
+hacs.json
+__pycache__
+.pytest_cache
