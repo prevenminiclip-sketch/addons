@@ -390,7 +390,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       let contentType = (upstreamRes.headers['content-type'] as string) || '';
-      const checkM3u8 = isM3u8 || contentType.includes('mpegurl');
+      const checkM3u8 = isM3u8 || contentType.toLowerCase().includes('mpegurl');
 
       if (checkM3u8) {
         const text = await upstreamRes.text();
@@ -417,6 +417,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
+        let expectVariantPlaylist = false;
         const rewritten = text
           .split('\n')
           .map((line) => {
@@ -425,12 +426,18 @@ const server = http.createServer(async (req, res) => {
 
             // Handle HLS tag lines with embedded URIs (audio tracks, subtitles, keys, init segments)
             if (trimmed.startsWith('#')) {
+              if (trimmed.startsWith('#EXT-X-STREAM-INF')) {
+                expectVariantPlaylist = true;
+              }
               if (trimmed.includes('URI="')) {
+                const isPlaylistTag =
+                  (trimmed.startsWith('#EXT-X-MEDIA') && !/TYPE=CLOSED-CAPTIONS/i.test(trimmed)) ||
+                  trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF');
                 return trimmed.replace(/URI="([^"]+)"/g, (_, rawUri) => {
                   try {
                     const absUri = new URL(rawUri, finalTargetUrl).toString();
                     const enc = Buffer.from(absUri, 'utf8').toString('base64url');
-                    if (absUri.includes('.m3u8')) {
+                    if (isPlaylistTag || absUri.includes('.m3u8')) {
                       return `URI="${proxyBase}/proxy/hls/stream.m3u8?d=${enc}${refQuery}${keyQuery}"`;
                     } else if (absUri.includes('.mp4') || absUri.includes('.m4s') || absUri.includes('init')) {
                       return `URI="${proxyBase}/proxy/hls/init.mp4?d=${enc}${refQuery}${keyQuery}"`;
@@ -446,13 +453,16 @@ const server = http.createServer(async (req, res) => {
               return line;
             }
 
+            const isSubPlaylist = expectVariantPlaylist;
+            expectVariantPlaylist = false;
+
             // Normal line (sub-playlist or segment chunk URL)
             try {
               const absUrl = new URL(trimmed, finalTargetUrl).toString();
               const enc = Buffer.from(absUrl, 'utf8').toString('base64url');
 
-              // Sub-playlists must always be proxied with .m3u8 extension for ExoPlayer
-              if (absUrl.includes('.m3u8')) {
+              // Sub-playlists must always be proxied with .m3u8 extension (even when upstream URL is extensionless)
+              if (isSubPlaylist || absUrl.includes('.m3u8')) {
                 return `${proxyBase}/proxy/hls/stream.m3u8?d=${enc}${refQuery}${keyQuery}`;
               }
 
@@ -476,8 +486,13 @@ const server = http.createServer(async (req, res) => {
         return res.end(rewritten);
       }
 
-      // Fix spoofed image content-types (e.g. image/png on SlowCloud)
-      if (!contentType || contentType.includes('image') || contentType.includes('octet-stream')) {
+      // Fix spoofed image/text content-types (e.g. image/png on SlowCloud, text/html on WarmSquare)
+      if (
+        !contentType ||
+        contentType.includes('image') ||
+        contentType.includes('octet-stream') ||
+        contentType.includes('text/')
+      ) {
         contentType = targetUrl.includes('.ts') ? 'video/mp2t' : 'video/mp4';
       }
 

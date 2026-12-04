@@ -229,13 +229,20 @@ export class MovyProvider implements IStreamProvider {
               audioOverride: server.tier === 4 ? server.hoster : undefined,
             });
 
+            const cleanUrlPath = src.url.split('?')[0].toLowerCase();
+            const ext = cleanUrlPath.endsWith('.mpd')
+              ? 'mpd'
+              : cleanUrlPath.endsWith('.mp4')
+              ? 'mp4'
+              : 'm3u8';
+
             const filename = buildAioFilename({
               meta,
               target,
               details,
               providerTag: 'Movy',
               serverName: server.name,
-              extension: src.url.includes('.mp4') && !src.url.includes('.m3u8') ? 'mp4' : 'm3u8',
+              extension: ext,
             });
 
             const stream = buildStreamCard({

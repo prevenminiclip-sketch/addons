@@ -41,10 +41,18 @@ async function runTests() {
   const payload = crypto.randomBytes(FILE_SIZE);
   const fullHash = sha256(payload);
 
-  // Deterministic HLS segment payloads
+  // Deterministic HLS segment payloads & extra format fixtures (fMP4, AES-128 key, WebVTT, DASH WebM)
   const seg0 = crypto.randomBytes(64 * 1024);
   const seg1 = crypto.randomBytes(64 * 1024);
   const seg2 = crypto.randomBytes(64 * 1024);
+  const fmp4Init = crypto.randomBytes(16 * 1024);
+  const fmp4Seg = crypto.randomBytes(48 * 1024);
+  const aesKey = crypto.randomBytes(16);
+  const vttBody = Buffer.from('WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nHello Stremio!\n', 'utf8');
+  const dashInitWebm = crypto.randomBytes(12 * 1024);
+  const dashChunkWebm = crypto.randomBytes(40 * 1024);
+  let expiringTokenVersion = 1;
+  let expiringRedirectCalls = 0;
 
   let activeOriginConns = 0;
   let peakOriginConns = 0;
@@ -166,6 +174,161 @@ async function runTests() {
     if (url === '/hls/seg2.ts') {
       res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': seg2.byteLength });
       return res.end(seg2);
+    }
+
+    // Mock WarmSquare Phoenix-style master playlist with extensionless #EXT-X-STREAM-INF variant URLs
+    if (url === '/res/phoenix_master.m3u8?s=sig1') {
+      const body = [
+        '#EXTM3U',
+        '#EXT-X-INDEPENDENT-SEGMENTS',
+        '#EXT-X-STREAM-INF:BANDWIDTH=5489410,RESOLUTION=1920x1080',
+        '/res/s/extensionless_1080_variant?s=sig2',
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      return res.end(body);
+    }
+
+    if (url === '/res/s/extensionless_1080_variant?s=sig2') {
+      // Ensure no duplicate Referer/Origin headers arrived
+      assert.ok(!String(req.headers['referer'] || '').includes(','), 'Duplicate Referer header detected');
+      assert.ok(!String(req.headers['origin'] || '').includes(','), 'Duplicate Origin header detected');
+      const body = [
+        '#EXTM3U',
+        '#EXT-X-TARGETDURATION:6',
+        '#EXT-X-PLAYLIST-TYPE:VOD',
+        '#EXTINF:5.005,',
+        '/r6/s/root_relative_chunk0',
+        '#EXT-X-ENDLIST',
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      return res.end(body);
+    }
+
+    if (url === '/r6/s/root_relative_chunk0') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=UTF-8', 'Content-Length': seg0.byteLength });
+      return res.end(seg0);
+    }
+
+    // Mock fMP4/CMAF + AES-128 + WebVTT Subtitles + #EXT-X-BYTERANGE HLS
+    if (url === '/cmaf/master.m3u8') {
+      const body = [
+        '#EXTM3U',
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="/cmaf/subs_en"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160,SUBTITLES="subs"',
+        '/cmaf/video_4k',
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      return res.end(body);
+    }
+    if (url === '/cmaf/subs_en') {
+      const body = ['#EXTM3U', '#EXT-X-TARGETDURATION:10', '#EXTINF:10.0,', '/cmaf/en.vtt', '#EXT-X-ENDLIST'].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      return res.end(body);
+    }
+    if (url === '/cmaf/en.vtt') {
+      res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Content-Length': vttBody.byteLength });
+      return res.end(vttBody);
+    }
+    if (url === '/cmaf/video_4k') {
+      const body = [
+        '#EXTM3U',
+        '#EXT-X-VERSION:7',
+        '#EXT-X-KEY:METHOD=AES-128,URI="/cmaf/get-decryption-token?id=99"',
+        '#EXT-X-MAP:URI="/cmaf/header_blob"',
+        '#EXTINF:6.0,',
+        '#EXT-X-BYTERANGE:49152@0',
+        '/cmaf/chunk1.m4s',
+        '#EXT-X-ENDLIST',
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      return res.end(body);
+    }
+    if (url === '/cmaf/get-decryption-token?id=99') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': aesKey.byteLength });
+      return res.end(aesKey);
+    }
+    if (url === '/cmaf/header_blob') {
+      res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': fmp4Init.byteLength });
+      return res.end(fmp4Init);
+    }
+    if (url === '/cmaf/chunk1.m4s') {
+      const range = req.headers['range'];
+      if (range) {
+        const m = /^bytes=(\d+)-(\d+)$/i.exec(range);
+        if (m) {
+          const s = parseInt(m[1], 10);
+          const e = Math.min(parseInt(m[2], 10), fmp4Seg.byteLength - 1);
+          const slice = fmp4Seg.subarray(s, e + 1);
+          res.writeHead(206, {
+            'Content-Type': 'video/mp4',
+            'Content-Length': slice.byteLength,
+            'Content-Range': `bytes ${s}-${e}/${fmp4Seg.byteLength}`,
+            'Accept-Ranges': 'bytes',
+          });
+          return res.end(slice);
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': fmp4Seg.byteLength });
+      return res.end(fmp4Seg);
+    }
+
+    // Mock WarmSquare Nashville-style MPEG-DASH (.mpd) with root-relative <BaseURL>
+    if (url === '/fine/nashville.mpd?s=sig1') {
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">',
+        '  <BaseURL>/fine/p/token123/</BaseURL>',
+        '  <Period id="0"><AdaptationSet contentType="video"><Representation mimeType="video/webm">',
+        '    <SegmentTemplate initialization="6.5/init.webm?hc=abc" media="6.5/$Number$.webm?hc=abc" startNumber="1"/>',
+        '  </Representation></AdaptationSet></Period>',
+        '</MPD>',
+      ].join('\n');
+      res.writeHead(200, { 'Content-Type': 'application/dash+xml' });
+      return res.end(xml);
+    }
+    if (url === '/fine/p/token123/6.5/init.webm?hc=abc') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': dashInitWebm.byteLength });
+      return res.end(dashInitWebm);
+    }
+    if (url === '/fine/p/token123/6.5/1.webm?hc=abc') {
+      res.writeHead(200, { 'Content-Type': 'video/webm', 'Content-Length': dashChunkWebm.byteLength });
+      return res.end(dashChunkWebm);
+    }
+
+    // Mock Non-Range 200 OK progressive stream (no Accept-Ranges support)
+    if (url === '/no-range/video.mp4') {
+      const small = payload.subarray(0, 128 * 1024);
+      res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': small.byteLength });
+      return res.end(small);
+    }
+
+    // Mock Expiring Signed CDN Redirect (simulates Premiumize/Easynews token expiring mid-stream)
+    if (url === '/expiring/movie.mp4') {
+      expiringRedirectCalls++;
+      res.writeHead(302, { Location: `/signed-cdn/v${expiringTokenVersion}/movie.mp4` });
+      return res.end();
+    }
+    if (url.startsWith('/signed-cdn/v')) {
+      const mVer = /^\/signed-cdn\/v(\d+)\/movie\.mp4$/.exec(url);
+      const ver = mVer ? parseInt(mVer[1], 10) : 0;
+      const range = req.headers['range'] || '';
+      // Expire v1 on chunk >= 512KB so proxy must re-probe /expiring/movie.mp4 and get v2!
+      if (ver === 1 && range.startsWith('bytes=524288-')) {
+        expiringTokenVersion = 2;
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        return res.end('Signed URL expired');
+      }
+      const m = /^bytes=(\d+)-(\d*)$/i.exec(range);
+      const start = m ? parseInt(m[1], 10) : 0;
+      const end = m && m[2] ? Math.min(parseInt(m[2], 10), FILE_SIZE - 1) : FILE_SIZE - 1;
+      const slice = payload.subarray(start, end + 1);
+      res.writeHead(range ? 206 : 200, {
+        'Content-Type': 'video/mp4',
+        'Content-Length': slice.byteLength,
+        ...(range ? { 'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}` } : {}),
+        'Accept-Ranges': 'bytes',
+      });
+      return res.end(slice);
     }
 
     res.writeHead(404);
@@ -369,7 +532,169 @@ async function runTests() {
     const parsedMetrics = JSON.parse(metricsJson.body.toString('utf8'));
     assert.strictEqual(parsedMetrics.byteRange.activeStreams.length, 0, 'No leaked active streams');
 
-    console.log('\n✅ ALL 8 MULTIBYTE PROXY INTEGRATION TESTS PASSED!');
+    console.log('9) Testing WarmSquare-style extensionless #EXT-X-STREAM-INF variant playlists & root-relative segments...');
+    const phoenixGen = await httpRequest(`${proxyBase}/generate_url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mediaflow_proxy_url: proxyBase,
+        api_password: API_PASS,
+        destination_url: `${originBase}/res/phoenix_master.m3u8?s=sig1`,
+        request_headers: {
+          referer: 'https://www.movy.sx/',
+          origin: 'https://www.movy.sx',
+          'user-agent': 'Mozilla/5.0 Test',
+        },
+      }),
+    });
+    assert.strictEqual(phoenixGen.status, 200);
+    const phoenixMasterUrl = JSON.parse(phoenixGen.body.toString()).url as string;
+    const phoenixMasterRes = await httpRequest(phoenixMasterUrl);
+    assert.strictEqual(phoenixMasterRes.status, 200);
+    const phoenixMasterText = phoenixMasterRes.body.toString('utf8');
+    const phoenixVariantUrl = phoenixMasterText
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('http'));
+    assert.ok(
+      phoenixVariantUrl && phoenixVariantUrl.includes('/proxy/hls/stream.m3u8?token='),
+      `Extensionless variant must rewrite to stream.m3u8, got: ${phoenixVariantUrl}`
+    );
+
+    const phoenixVariantRes = await httpRequest(phoenixVariantUrl!);
+    assert.strictEqual(phoenixVariantRes.status, 200);
+    const phoenixVariantText = phoenixVariantRes.body.toString('utf8');
+    assert.ok(
+      !phoenixVariantText.includes('\n/r6/s/'),
+      'Root-relative segment path /r6/s/... must be rewritten, never left raw!'
+    );
+    const phoenixSegUrl = phoenixVariantText
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('http'));
+    assert.ok(phoenixSegUrl && phoenixSegUrl.includes('/proxy/hls/seg.ts?token='), phoenixSegUrl);
+
+    const phoenixSegRes = await httpRequest(phoenixSegUrl!);
+    assert.strictEqual(phoenixSegRes.status, 200);
+    assert.strictEqual(phoenixSegRes.headers['content-type'], 'video/mp4', 'Spoofed text/html normalized to video MIME');
+    assert.strictEqual(sha256(phoenixSegRes.body), sha256(seg0));
+
+    // Also verify safety guard: hitting /proxy/hls/seg.ts with an extensionless playlist STILL rewrites it!
+    const segPathVariantUrl = phoenixVariantUrl!.replace('/proxy/hls/stream.m3u8', '/proxy/hls/seg.ts');
+    const guardedRes = await httpRequest(segPathVariantUrl);
+    assert.strictEqual(guardedRes.status, 200);
+    assert.ok(!guardedRes.body.toString('utf8').includes('\n/r6/s/'), 'Segment fast-path must never return raw playlist!');
+
+    console.log('10) Testing HLS fMP4/CMAF + AES-128 Key + WebVTT Subtitles + #EXT-X-BYTERANGE...');
+    const cmafGen = await httpRequest(`${proxyBase}/generate_url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mediaflow_proxy_url: proxyBase,
+        api_password: API_PASS,
+        destination_url: `${originBase}/cmaf/master.m3u8`,
+      }),
+    });
+    const cmafMasterRes = await httpRequest(JSON.parse(cmafGen.body.toString()).url);
+    assert.strictEqual(cmafMasterRes.status, 200);
+    const cmafMasterText = cmafMasterRes.body.toString('utf8');
+    const subPlaylistMatch = cmafMasterText.match(/TYPE=SUBTITLES[^\n]*URI="([^"]+)"/);
+    assert.ok(subPlaylistMatch && subPlaylistMatch[1].includes('/proxy/hls/stream.m3u8?token='), 'Extensionless subtitle playlist rewritten to stream.m3u8');
+    const subPlRes = await httpRequest(subPlaylistMatch[1]);
+    const vttUrl = subPlRes.body.toString('utf8').split('\n').map(l => l.trim()).find(l => l.startsWith('http'))!;
+    assert.ok(vttUrl.includes('/proxy/hls/sub.vtt?token='), vttUrl);
+    const vttRes = await httpRequest(vttUrl);
+    assert.strictEqual(vttRes.status, 200);
+    assert.ok(String(vttRes.headers['content-type']).includes('text/vtt'), `Expected text/vtt, got ${vttRes.headers['content-type']}`);
+    assert.strictEqual(vttRes.body.toString('utf8'), vttBody.toString('utf8'));
+
+    const cmafVideoPlUrl = cmafMasterText.split('\n').map(l => l.trim()).find(l => l.startsWith('http'))!;
+    const cmafVideoPlRes = await httpRequest(cmafVideoPlUrl);
+    const cmafVideoPlText = cmafVideoPlRes.body.toString('utf8');
+    const keyUriMatch = cmafVideoPlText.match(/#EXT-X-KEY:[^\n]*URI="([^"]+)"/);
+    const mapUriMatch = cmafVideoPlText.match(/#EXT-X-MAP:[^\n]*URI="([^"]+)"/);
+    assert.ok(keyUriMatch && keyUriMatch[1].includes('/proxy/hls/key.bin?token='), 'Extensionless AES-128 key rewritten to key.bin');
+    assert.ok(mapUriMatch && mapUriMatch[1].includes('/proxy/hls/init.mp4?token='), 'Extensionless fMP4 init map rewritten to init.mp4');
+    const keyRes = await httpRequest(keyUriMatch[1]);
+    assert.strictEqual(keyRes.status, 200);
+    assert.strictEqual(keyRes.headers['content-type'], 'application/octet-stream');
+    assert.strictEqual(sha256(keyRes.body), sha256(aesKey));
+    const initRes = await httpRequest(mapUriMatch[1]);
+    assert.strictEqual(initRes.status, 200);
+    assert.strictEqual(sha256(initRes.body), sha256(fmp4Init));
+
+    const m4sUrl = cmafVideoPlText.split('\n').map(l => l.trim()).find(l => l.startsWith('http'))!;
+    assert.ok(m4sUrl.includes('/proxy/hls/seg.m4s?token='), m4sUrl);
+    const byteRangeHlsRes = await httpRequest(m4sUrl, { headers: { Range: 'bytes=0-1023' } });
+    assert.strictEqual(byteRangeHlsRes.status, 206);
+    assert.strictEqual(sha256(byteRangeHlsRes.body), sha256(fmp4Seg.subarray(0, 1024)));
+
+    console.log('11) Testing MPEG-DASH (.mpd) <BaseURL> rewriting & WebM segment proxying (Nashville style)...');
+    const dashGen = await httpRequest(`${proxyBase}/generate_urls`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mediaflow_proxy_url: proxyBase,
+        api_password: API_PASS,
+        urls: [
+          {
+            endpoint: '/proxy/stream',
+            filename: 'Show.S01E12.1080p-Movy-Nashville.mpd',
+            destination_url: `${originBase}/fine/nashville.mpd?s=sig1`,
+          },
+        ],
+      }),
+    });
+    assert.strictEqual(dashGen.status, 200);
+    const dashManifestUrl = JSON.parse(dashGen.body.toString()).urls[0] as string;
+    assert.ok(dashManifestUrl.includes('/proxy/dash/manifest.mpd?token='), dashManifestUrl);
+    const dashMpdRes = await httpRequest(dashManifestUrl);
+    assert.strictEqual(dashMpdRes.status, 200);
+    assert.ok(String(dashMpdRes.headers['content-type']).includes('application/dash+xml'));
+    const dashXml = dashMpdRes.body.toString('utf8');
+    const baseUrlMatch = dashXml.match(/<BaseURL>([^<]+)<\/BaseURL>/);
+    assert.ok(baseUrlMatch && baseUrlMatch[1].includes('/proxy/dash/b/'), `Expected rewritten BaseURL, got: ${dashXml}`);
+    const dashInitRes = await httpRequest(`${baseUrlMatch[1]}6.5/init.webm?hc=abc`);
+    assert.strictEqual(dashInitRes.status, 200);
+    assert.strictEqual(dashInitRes.headers['content-type'], 'video/webm');
+    assert.strictEqual(sha256(dashInitRes.body), sha256(dashInitWebm));
+    const dashChunkRes = await httpRequest(`${baseUrlMatch[1]}6.5/1.webm?hc=abc`);
+    assert.strictEqual(dashChunkRes.status, 200);
+    assert.strictEqual(dashChunkRes.headers['content-type'], 'video/webm');
+    assert.strictEqual(sha256(dashChunkRes.body), sha256(dashChunkWebm));
+
+    console.log('12) Testing Non-Range 200 OK fallback & Mid-Stream Expired CDN Token re-probe...');
+    const noRangeGen = await httpRequest(`${proxyBase}/generate_url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mediaflow_proxy_url: proxyBase,
+        api_password: API_PASS,
+        destination_url: `${originBase}/no-range/video.mp4`,
+        filename: 'NoRange.mp4',
+      }),
+    });
+    const noRangeRes = await httpRequest(JSON.parse(noRangeGen.body.toString()).url);
+    assert.strictEqual(noRangeRes.status, 200);
+    assert.strictEqual(sha256(noRangeRes.body), sha256(payload.subarray(0, 128 * 1024)));
+
+    const expiringGen = await httpRequest(`${proxyBase}/generate_url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mediaflow_proxy_url: proxyBase,
+        api_password: API_PASS,
+        destination_url: `${originBase}/expiring/movie.mp4`,
+        filename: 'ExpiringToken.mp4',
+      }),
+    });
+    const expiringRes = await httpRequest(JSON.parse(expiringGen.body.toString()).url);
+    assert.strictEqual(expiringRes.status, 200);
+    assert.strictEqual(sha256(expiringRes.body), fullHash, 'Mid-stream token expiry recovery SHA-256 mismatch!');
+    assert.ok(expiringRedirectCalls >= 2, `Expected re-probe redirect >= 2, got ${expiringRedirectCalls}`);
+    console.log(`   -> Mid-stream 403 recovered seamlessly (${expiringRedirectCalls} redirect probes), 100% intact!`);
+
+    console.log('\n✅ ALL 12 MULTIBYTE PROXY FORMAT & INTEGRATION TESTS PASSED!');
   } finally {
     proxyServer.close();
     originServer.close();

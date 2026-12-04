@@ -318,31 +318,49 @@ export class ProviderManager {
         }
       }
 
-      // 3. Find first video segment or sub-playlist
+      // 3. Find first video segment or sub-playlist (supporting extensionless #EXT-X-STREAM-INF variants)
       let testSegmentUrl: string | null = null;
       const lines = playlistText.split('\n');
+      const variantUrls: string[] = [];
+      let directSegmentUrl: string | null = null;
+      let expectVariant = false;
+
       for (const line of lines) {
         const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
+        if (!trimmed) continue;
+        if (trimmed.startsWith('#')) {
+          if (trimmed.startsWith('#EXT-X-STREAM-INF')) expectVariant = true;
+          continue;
+        }
         const resolved = new URL(trimmed, finalUrl).toString();
-        if (resolved.includes('.m3u8')) {
-          try {
-            const subRes = await fetchUpstream(resolved, { headers, timeout: 4000 });
-            if (subRes.ok) {
-              const subText = await subRes.text(3000);
-              for (const subLine of subText.split('\n')) {
-                const subTrim = subLine.trim();
-                if (subTrim && !subTrim.startsWith('#')) {
-                  testSegmentUrl = new URL(subTrim, subRes.url || resolved).toString();
-                  break;
-                }
+        if (expectVariant || resolved.includes('.m3u8')) {
+          variantUrls.push(resolved);
+          expectVariant = false;
+        } else if (!directSegmentUrl) {
+          directSegmentUrl = resolved;
+        }
+      }
+
+      // Prefer highest-quality variant (typically last in master playlist) and fall back if needed
+      for (const variantUrl of variantUrls.reverse()) {
+        try {
+          const subRes = await fetchUpstream(variantUrl, { headers, timeout: 4000 });
+          if (subRes.ok) {
+            const subText = await subRes.text(3000);
+            for (const subLine of subText.split('\n')) {
+              const subTrim = subLine.trim();
+              if (subTrim && !subTrim.startsWith('#')) {
+                testSegmentUrl = new URL(subTrim, subRes.url || variantUrl).toString();
+                break;
               }
             }
-          } catch {}
-        } else {
-          testSegmentUrl = resolved;
-        }
+          }
+        } catch {}
         if (testSegmentUrl) break;
+      }
+
+      if (!testSegmentUrl) {
+        testSegmentUrl = directSegmentUrl;
       }
 
       if (testSegmentUrl) {

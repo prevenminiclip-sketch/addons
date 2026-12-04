@@ -79,6 +79,16 @@ ${TARGET_DOMAIN}, *.${TARGET_DOMAIN} {
             flush_interval -1
         }
     }
+    handle /proxy/dash* {
+        reverse_proxy 127.0.0.1:${PROXY_PORT} {
+            flush_interval -1
+        }
+    }
+    handle /proxy/mpd* {
+        reverse_proxy 127.0.0.1:${PROXY_PORT} {
+            flush_interval -1
+        }
+    }
     handle /proxy/ip* {
         reverse_proxy 127.0.0.1:${PROXY_PORT}
     }
@@ -142,6 +152,16 @@ ${TARGET_DOMAIN} {
         }
     }
     handle /proxy/hls* {
+        reverse_proxy 127.0.0.1:${PROXY_PORT} {
+            flush_interval -1
+        }
+    }
+    handle /proxy/dash* {
+        reverse_proxy 127.0.0.1:${PROXY_PORT} {
+            flush_interval -1
+        }
+    }
+    handle /proxy/mpd* {
         reverse_proxy 127.0.0.1:${PROXY_PORT} {
             flush_interval -1
         }

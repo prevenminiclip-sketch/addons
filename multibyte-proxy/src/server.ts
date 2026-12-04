@@ -4,10 +4,12 @@ import { loadConfig, ProxyConfig } from './config';
 import { verifyPassword } from './crypto';
 import { ByteRangeAccelerator } from './byte-range-accelerator';
 import { HlsAccelerator } from './hls-accelerator';
+import { DashAccelerator } from './dash-accelerator';
 import {
   buildGeneratedProxyUrl,
   GenerateUrlsRequestBody,
   getRequestBaseUrl,
+  isLikelyDashUrl,
   isLikelyHlsUrl,
   resolveIncomingProxyRequest,
   resolvePublicIp,
@@ -20,6 +22,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, POST, HEAD, OPTIONS',
   'Access-Control-Expose-Headers':
     'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition, ETag',
+  'Access-Control-Allow-Private-Network': 'true',
 };
 
 function sendJson(res: http.ServerResponse, status: number, data: any) {
@@ -72,6 +75,7 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
   const config: ProxyConfig = { ...loadConfig(), ...(customConfig || {}) };
   const byteRange = new ByteRangeAccelerator(config);
   const hls = new HlsAccelerator(config);
+  const dash = new DashAccelerator(config);
   const startedAt = Date.now();
 
   const server = http.createServer(async (req, res) => {
@@ -134,6 +138,7 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
           },
           byteRange: byteRange.getMetrics(),
           hls: hls.getMetrics(),
+          dash: dash.getMetrics(),
         });
       }
 
@@ -232,6 +237,27 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
         return;
       }
 
+      // 5b. MPEG-DASH (.mpd) Manifest Rewriter & Segment Proxy: /proxy/dash/... or /proxy/mpd/...
+      if (pathname.startsWith('/proxy/dash/b/')) {
+        await dash.handleSegmentRequest(req, res, parsedUrl);
+        return;
+      }
+      if (pathname.startsWith('/proxy/dash') || pathname.startsWith('/proxy/mpd')) {
+        const resolved = resolveIncomingProxyRequest(req, parsedUrl, config);
+        if (!resolved.ok) {
+          return sendJson(res, resolved.status, { error: resolved.error });
+        }
+        const proxyBase = getRequestBaseUrl(req, config);
+        await dash.handleManifestRequest(
+          req,
+          res,
+          resolved.data.destinationUrl,
+          resolved.data.requestHeaders,
+          proxyBase
+        );
+        return;
+      }
+
       // 6. Multi-Connection Byte-Range Stream Endpoint: /proxy/stream[/:filename]
       if (pathname === '/proxy/stream' || pathname.startsWith('/proxy/stream/')) {
         const resolved = resolveIncomingProxyRequest(req, parsedUrl, config);
@@ -242,7 +268,7 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
         const { destinationUrl, requestHeaders, responseHeaders, filename, authenticatedByToken } =
           resolved.data;
 
-        // Static HLS detection -> delegate immediately to HlsAccelerator
+        // Static HLS / DASH detection -> delegate immediately
         if (isLikelyHlsUrl(destinationUrl)) {
           const proxyBase = getRequestBaseUrl(req, config);
           await hls.handleHlsRequest(
@@ -252,6 +278,17 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
             requestHeaders,
             proxyBase,
             authenticatedByToken
+          );
+          return;
+        }
+        if (isLikelyDashUrl(destinationUrl)) {
+          const proxyBase = getRequestBaseUrl(req, config);
+          await dash.handleManifestRequest(
+            req,
+            res,
+            destinationUrl,
+            requestHeaders,
+            proxyBase
           );
           return;
         }
@@ -265,7 +302,7 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
           filename
         );
 
-        // Dynamic HLS detection (e.g. URL had no .m3u8 extension but upstream returned mpegurl)
+        // Dynamic HLS / DASH detection (e.g. URL had no extension but upstream returned mpegurl or dash+xml)
         if (outcome === 'DELEGATE_HLS') {
           const proxyBase = getRequestBaseUrl(req, config);
           await hls.handleHlsRequest(
@@ -275,6 +312,15 @@ export function createProxyServer(customConfig?: Partial<ProxyConfig>) {
             requestHeaders,
             proxyBase,
             authenticatedByToken
+          );
+        } else if (outcome === 'DELEGATE_DASH') {
+          const proxyBase = getRequestBaseUrl(req, config);
+          await dash.handleManifestRequest(
+            req,
+            res,
+            destinationUrl,
+            requestHeaders,
+            proxyBase
           );
         }
         return;

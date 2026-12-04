@@ -185,8 +185,19 @@ export class HlsAccelerator {
       const data = await res.buffer();
       let contentType = (res.headers['content-type'] as string) || '';
 
-      // Fix spoofed image content-types (e.g. image/png on SlowCloud) to proper video MIME
-      if (!contentType || contentType.includes('image') || contentType.includes('octet-stream')) {
+      // Never cache or serve an HLS playlist raw from the binary segment fast-path
+      const head = data.subarray(0, Math.min(data.byteLength, 64)).toString('utf8').trimStart();
+      if (contentType.toLowerCase().includes('mpegurl') || head.startsWith('#EXTM3U')) {
+        return null;
+      }
+
+      // Fix spoofed image/text content-types (e.g. image/png on SlowCloud, text/html on WarmSquare) to proper video MIME
+      if (
+        !contentType ||
+        contentType.includes('image') ||
+        contentType.includes('octet-stream') ||
+        contentType.includes('text/')
+      ) {
         if (data.length > 0 && data[0] === 0x47) {
           contentType = 'video/mp2t';
         } else {

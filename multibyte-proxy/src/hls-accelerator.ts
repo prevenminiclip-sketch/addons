@@ -24,7 +24,33 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+  'Access-Control-Allow-Private-Network': 'true',
 };
+
+function isPlaylistPayload(contentType: string, data: Buffer): boolean {
+  if (contentType.toLowerCase().includes('mpegurl')) return true;
+  if (data.byteLength === 0) return false;
+  const head = data.subarray(0, Math.min(data.byteLength, 64)).toString('utf8').trimStart();
+  return head.startsWith('#EXTM3U');
+}
+
+function setHeaderCI(headers: Record<string, string>, name: string, value: string): void {
+  const lower = name.toLowerCase();
+  for (const existing of Object.keys(headers)) {
+    if (existing.toLowerCase() === lower) {
+      delete headers[existing];
+    }
+  }
+  headers[name] = value;
+}
+
+function getHeaderCI(headers: Record<string, string>, name: string): string | undefined {
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return undefined;
+}
 
 /**
  * HLS Multi-Connection Segment Prefetcher & Playlist Rewriter.
@@ -69,17 +95,17 @@ export class HlsAccelerator {
       h['Referer'] = 'https://www.movy.sx/';
     }
 
-    // Apply explicit caller-supplied headers (highest priority)
+    // Apply explicit caller-supplied headers (highest priority, case-insensitive dedup)
     for (const [k, v] of Object.entries(customHeaders)) {
-      if (v) h[k] = v;
+      if (v) setHeaderCI(h, k, v);
     }
 
     // Derive Origin from Referer if Referer was set without Origin
-    const refKey = Object.keys(h).find((k) => k.toLowerCase() === 'referer');
-    const hasOrigin = Object.keys(h).some((k) => k.toLowerCase() === 'origin');
-    if (refKey && !hasOrigin) {
+    const refVal = getHeaderCI(h, 'referer');
+    const originVal = getHeaderCI(h, 'origin');
+    if (refVal && !originVal) {
       try {
-        h['Origin'] = new URL(h[refKey]).origin;
+        setHeaderCI(h, 'Origin', new URL(refVal).origin);
       } catch {}
     }
 
@@ -120,6 +146,26 @@ export class HlsAccelerator {
     if (!isM3u8Path && !rangeHeader && req.method !== 'HEAD') {
       const cached = await this.getSegment(targetUrl, customHeaders);
       if (cached) {
+        // Safety guard: if an extensionless URL turned out to be an HLS playlist, rewrite it instead of serving raw
+        if (cached.isPlaylist) {
+          const rewritten = this.rewritePlaylist(
+            cached.data.toString('utf8'),
+            cached.finalUrl || targetUrl,
+            customHeaders,
+            proxyBaseUrl,
+            useEncryptedTokens
+          );
+          const bodyBuf = Buffer.from(rewritten, 'utf8');
+          this.totalBytesServed += bodyBuf.byteLength;
+          res.writeHead(200, {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/vnd.apple.mpegurl',
+            'Content-Length': bodyBuf.byteLength,
+            'Cache-Control': 'no-cache',
+          });
+          res.end(bodyBuf);
+          return;
+        }
         this.totalBytesServed += cached.data.byteLength;
         res.writeHead(200, {
           ...CORS_HEADERS,
@@ -166,83 +212,13 @@ export class HlsAccelerator {
       if (isPlaylist && req.method !== 'HEAD') {
         const text = await upstreamRes.text(this.config.upstreamTimeoutMs);
         const finalTargetUrl = upstreamRes.url || targetUrl;
-
-        // Register media segments for parallel background prefetching
-        if (text.includes('#EXTINF:')) {
-          const segUrls: string[] = [];
-          for (const line of text.split('\n')) {
-            const trimmed = line.trim();
-            if (trimmed && !trimmed.startsWith('#')) {
-              try {
-                segUrls.push(new URL(trimmed, finalTargetUrl).toString());
-              } catch {}
-            }
-          }
-          if (segUrls.length > 0) {
-            this.registerPlaylist(finalTargetUrl, segUrls);
-          }
-        }
-
-        const buildChildUrl = (absUrl: string, pathSuffix: string): string => {
-          if (useEncryptedTokens || this.config.apiPassword) {
-            const token = encryptToken(
-              {
-                d: absUrl,
-                h: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
-              },
-              this.config.apiPassword
-            );
-            return `${proxyBaseUrl}/proxy/hls/${pathSuffix}?token=${encodeURIComponent(token)}`;
-          }
-          const enc = Buffer.from(absUrl, 'utf8').toString('base64url');
-          const ref = customHeaders['Referer'] || customHeaders['referer'];
-          const refQ = ref ? `&ref=${Buffer.from(ref, 'utf8').toString('base64url')}` : '';
-          return `${proxyBaseUrl}/proxy/hls/${pathSuffix}?d=${enc}${refQ}`;
-        };
-
-        const rewritten = text
-          .split('\n')
-          .map((line) => {
-            const trimmed = line.trim();
-            if (!trimmed) return line;
-
-            if (trimmed.startsWith('#')) {
-              if (trimmed.includes('URI="')) {
-                return trimmed.replace(/URI="([^"]+)"/g, (_, rawUri) => {
-                  try {
-                    const absUri = new URL(rawUri, finalTargetUrl).toString();
-                    if (absUri.includes('.m3u8')) {
-                      return `URI="${buildChildUrl(absUri, 'stream.m3u8')}"`;
-                    } else if (
-                      absUri.includes('.mp4') ||
-                      absUri.includes('.m4s') ||
-                      absUri.includes('init')
-                    ) {
-                      return `URI="${buildChildUrl(absUri, 'init.mp4')}"`;
-                    } else if (absUri.includes('.key')) {
-                      return `URI="${buildChildUrl(absUri, 'key.bin')}"`;
-                    }
-                    return `URI="${buildChildUrl(absUri, 'seg.ts')}"`;
-                  } catch {
-                    return `URI="${rawUri}"`;
-                  }
-                });
-              }
-              return line;
-            }
-
-            try {
-              const absUrl = new URL(trimmed, finalTargetUrl).toString();
-              if (absUrl.includes('.m3u8')) {
-                return buildChildUrl(absUrl, 'stream.m3u8');
-              }
-              const ext = absUrl.includes('.m4s') ? 'seg.m4s' : 'seg.ts';
-              return buildChildUrl(absUrl, ext);
-            } catch {
-              return line;
-            }
-          })
-          .join('\n');
+        const rewritten = this.rewritePlaylist(
+          text,
+          finalTargetUrl,
+          customHeaders,
+          proxyBaseUrl,
+          useEncryptedTokens
+        );
 
         const bodyBuf = Buffer.from(rewritten, 'utf8');
         this.totalBytesServed += bodyBuf.byteLength;
@@ -256,7 +232,21 @@ export class HlsAccelerator {
         return;
       }
 
-      if (!contentType || contentType.includes('image') || contentType.includes('octet-stream')) {
+      const lowerOutCt = contentType.toLowerCase();
+      const lowerReqPath = (req.url || '').split('?')[0].toLowerCase();
+      if (lowerOutCt.includes('vtt') || lowerReqPath.endsWith('.vtt')) {
+        contentType = 'text/vtt; charset=utf-8';
+      } else if (
+        lowerReqPath.endsWith('key.bin') ||
+        targetUrl.split('?')[0].toLowerCase().endsWith('.key')
+      ) {
+        contentType = 'application/octet-stream';
+      } else if (
+        !contentType ||
+        lowerOutCt.includes('image') ||
+        lowerOutCt.includes('octet-stream') ||
+        lowerOutCt.includes('text/')
+      ) {
         contentType = isPlaylist
           ? 'application/vnd.apple.mpegurl'
           : targetUrl.includes('.ts')
@@ -312,10 +302,112 @@ export class HlsAccelerator {
     }
   }
 
+  private rewritePlaylist(
+    text: string,
+    finalTargetUrl: string,
+    customHeaders: Record<string, string>,
+    proxyBaseUrl: string,
+    useEncryptedTokens: boolean
+  ): string {
+    // Register media segments for parallel background prefetching
+    if (text.includes('#EXTINF:')) {
+      const segUrls: string[] = [];
+      for (const line of text.split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed && !trimmed.startsWith('#')) {
+          try {
+            segUrls.push(new URL(trimmed, finalTargetUrl).toString());
+          } catch {}
+        }
+      }
+      if (segUrls.length > 0) {
+        this.registerPlaylist(finalTargetUrl, segUrls);
+      }
+    }
+
+    const buildChildUrl = (absUrl: string, pathSuffix: string): string => {
+      if (useEncryptedTokens || this.config.apiPassword) {
+        const token = encryptToken(
+          {
+            d: absUrl,
+            h: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
+          },
+          this.config.apiPassword
+        );
+        return `${proxyBaseUrl}/proxy/hls/${pathSuffix}?token=${encodeURIComponent(token)}`;
+      }
+      const enc = Buffer.from(absUrl, 'utf8').toString('base64url');
+      const ref = getHeaderCI(customHeaders, 'referer');
+      const refQ = ref ? `&ref=${Buffer.from(ref, 'utf8').toString('base64url')}` : '';
+      return `${proxyBaseUrl}/proxy/hls/${pathSuffix}?d=${enc}${refQ}`;
+    };
+
+    let expectVariantPlaylist = false;
+    return text
+      .split('\n')
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+
+        if (trimmed.startsWith('#')) {
+          if (trimmed.startsWith('#EXT-X-STREAM-INF')) {
+            expectVariantPlaylist = true;
+          }
+          if (trimmed.includes('URI="')) {
+            const isPlaylistTag =
+              (trimmed.startsWith('#EXT-X-MEDIA') && !/TYPE=CLOSED-CAPTIONS/i.test(trimmed)) ||
+              trimmed.startsWith('#EXT-X-I-FRAME-STREAM-INF');
+            const isMapTag = trimmed.startsWith('#EXT-X-MAP');
+            const isKeyTag = trimmed.startsWith('#EXT-X-KEY');
+            return trimmed.replace(/URI="([^"]+)"/g, (_, rawUri) => {
+              try {
+                const absUri = new URL(rawUri, finalTargetUrl).toString();
+                if (isKeyTag || absUri.includes('.key')) {
+                  return `URI="${buildChildUrl(absUri, 'key.bin')}"`;
+                } else if (
+                  isMapTag ||
+                  absUri.includes('.mp4') ||
+                  absUri.includes('.m4s') ||
+                  absUri.includes('init')
+                ) {
+                  return `URI="${buildChildUrl(absUri, 'init.mp4')}"`;
+                } else if (isPlaylistTag || absUri.includes('.m3u8')) {
+                  return `URI="${buildChildUrl(absUri, 'stream.m3u8')}"`;
+                }
+                return `URI="${buildChildUrl(absUri, 'seg.ts')}"`;
+              } catch {
+                return `URI="${rawUri}"`;
+              }
+            });
+          }
+          return line;
+        }
+
+        const isSubPlaylist = expectVariantPlaylist;
+        expectVariantPlaylist = false;
+
+        try {
+          const absUrl = new URL(trimmed, finalTargetUrl).toString();
+          if (isSubPlaylist || absUrl.includes('.m3u8')) {
+            return buildChildUrl(absUrl, 'stream.m3u8');
+          }
+          const lowerPath = absUrl.split('?')[0].toLowerCase();
+          if (lowerPath.endsWith('.vtt') || lowerPath.endsWith('.webvtt')) {
+            return buildChildUrl(absUrl, 'sub.vtt');
+          }
+          const ext = lowerPath.endsWith('.m4s') || lowerPath.endsWith('.mp4') ? 'seg.m4s' : 'seg.ts';
+          return buildChildUrl(absUrl, ext);
+        } catch {
+          return line;
+        }
+      })
+      .join('\n');
+  }
+
   private async getSegment(
     url: string,
     customHeaders: Record<string, string>
-  ): Promise<{ data: Buffer; contentType: string } | null> {
+  ): Promise<{ data: Buffer; contentType: string; isPlaylist?: boolean; finalUrl?: string } | null> {
     const now = Date.now();
     const cached = this.cache.get(url);
     if (cached) {
@@ -338,7 +430,7 @@ export class HlsAccelerator {
 
     this.misses++;
     const result = await this.fetchSegmentDirect(url, customHeaders);
-    if (result) {
+    if (result && !result.isPlaylist) {
       this.storeInCache(url, result);
       this.triggerPrefetch(url, customHeaders);
     }
@@ -354,14 +446,14 @@ export class HlsAccelerator {
     const startIdx = meta.index + 1;
     const endIdx = Math.min(segments.length, startIdx + this.config.hlsPrefetchAhead);
 
-    for (let i = startIdx; i < endIdx; i++) {
+      for (let i = startIdx; i < endIdx; i++) {
       const nextUrl = segments[i];
       if (!this.cache.has(nextUrl) && !this.inFlight.has(nextUrl)) {
         const p = this.fetchSegmentDirect(nextUrl, customHeaders)
           .then((res) => {
-            if (res) this.storeInCache(nextUrl, res);
+            if (res && !res.isPlaylist) this.storeInCache(nextUrl, res);
             this.inFlight.delete(nextUrl);
-            return res;
+            return res && !res.isPlaylist ? res : null;
           })
           .catch(() => {
             this.inFlight.delete(nextUrl);
@@ -381,7 +473,7 @@ export class HlsAccelerator {
   private async fetchSegmentDirect(
     url: string,
     customHeaders: Record<string, string>
-  ): Promise<{ data: Buffer; contentType: string } | null> {
+  ): Promise<{ data: Buffer; contentType: string; isPlaylist?: boolean; finalUrl?: string } | null> {
     try {
       const headers = this.getHeadersForUrl(url, customHeaders);
       const res = await fetchUpstream(url, {
@@ -395,7 +487,29 @@ export class HlsAccelerator {
       }
       const data = await res.buffer(this.config.upstreamTimeoutMs);
       let contentType = (res.headers['content-type'] as string) || '';
-      if (!contentType || contentType.includes('image') || contentType.includes('octet-stream')) {
+      // Never cache or return an HLS playlist raw from the binary segment fast-path
+      if (isPlaylistPayload(contentType, data)) {
+        return {
+          data,
+          contentType: 'application/vnd.apple.mpegurl',
+          isPlaylist: true,
+          finalUrl: res.url || url,
+        };
+      }
+      // Preserve WebVTT subtitles & AES-128 keys; normalize spoofed image/text/octet-stream video chunks
+      const lowerCt = contentType.toLowerCase();
+      const lowerUrl = url.split('?')[0].toLowerCase();
+      const textHead = data.subarray(0, Math.min(data.byteLength, 32)).toString('utf8').trimStart();
+      if (lowerCt.includes('vtt') || lowerUrl.endsWith('.vtt') || textHead.startsWith('WEBVTT')) {
+        contentType = 'text/vtt; charset=utf-8';
+      } else if (lowerUrl.endsWith('.key') || (data.byteLength === 16 && lowerCt.includes('octet-stream'))) {
+        contentType = 'application/octet-stream';
+      } else if (
+        !contentType ||
+        lowerCt.includes('image') ||
+        lowerCt.includes('octet-stream') ||
+        lowerCt.includes('text/')
+      ) {
         contentType = data.length > 0 && data[0] === 0x47 ? 'video/mp2t' : 'video/mp4';
       }
       return { data, contentType };

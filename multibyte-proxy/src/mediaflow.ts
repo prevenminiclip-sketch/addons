@@ -79,6 +79,18 @@ export function isLikelyHlsUrl(urlStr: string, endpointHint?: string): boolean {
   return clean.endsWith('.m3u8');
 }
 
+export function isLikelyDashUrl(urlStr: string, endpointHint?: string): boolean {
+  if (
+    endpointHint &&
+    (endpointHint.toLowerCase().includes('/proxy/mpd') ||
+      endpointHint.toLowerCase().includes('/proxy/dash'))
+  ) {
+    return true;
+  }
+  const clean = urlStr.split('?')[0].toLowerCase();
+  return clean.endsWith('.mpd');
+}
+
 function sanitizeFilename(name?: string): string | undefined {
   if (!name) return undefined;
   const base = name.split('/').pop()?.split('\\').pop()?.split('?')[0]?.trim();
@@ -161,12 +173,15 @@ export function buildGeneratedProxyUrl(
   const reqHeaders = unwrapped.headers;
   const resHeaders = item.response_headers || {};
   const isHls = isLikelyHlsUrl(destUrl, item.endpoint);
+  const isDash = !isHls && isLikelyDashUrl(destUrl, item.endpoint);
   const safeFilename = sanitizeFilename(item.filename);
 
-  // Pick optimal endpoint: HLS streams route to /proxy/hls/manifest.m3u8, progressive files to /proxy/stream
+  // Pick optimal endpoint: HLS -> /proxy/hls/manifest.m3u8, DASH -> /proxy/dash/manifest.mpd, progressive -> /proxy/stream
   let targetPath: string;
   if (isHls) {
     targetPath = '/proxy/hls/manifest.m3u8';
+  } else if (isDash) {
+    targetPath = '/proxy/dash/manifest.mpd';
   } else if (safeFilename) {
     targetPath = `/proxy/stream/${encodeURIComponent(safeFilename)}`;
   } else {

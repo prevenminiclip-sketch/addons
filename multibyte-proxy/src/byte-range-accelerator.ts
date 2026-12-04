@@ -13,6 +13,7 @@ export interface ProbeMetadata {
   etag?: string;
   lastModified?: string;
   isHls: boolean;
+  isDash: boolean;
   probedAt: number;
 }
 
@@ -65,6 +66,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Expose-Headers':
     'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition, ETag',
+  'Access-Control-Allow-Private-Network': 'true',
 };
 
 function guessMimeType(urlStr: string, filenameHint?: string): string {
@@ -76,6 +78,7 @@ function guessMimeType(urlStr: string, filenameHint?: string): string {
   if (probe.endsWith('.mov')) return 'video/quicktime';
   if (probe.endsWith('.ts') || probe.endsWith('.m2ts')) return 'video/mp2t';
   if (probe.endsWith('.m3u8')) return 'application/vnd.apple.mpegurl';
+  if (probe.endsWith('.mpd')) return 'application/dash+xml';
   return 'video/mp4';
 }
 
@@ -440,17 +443,19 @@ export class ByteRangeAccelerator {
       }
     }
 
-    // Fast static check for obvious HLS manifests
+    // Fast static check for obvious HLS / DASH manifests
     const cleanPath = originalUrl.split('?')[0].toLowerCase();
-    if (cleanPath.endsWith('.m3u8')) {
+    if (cleanPath.endsWith('.m3u8') || cleanPath.endsWith('.mpd')) {
+      const isDash = cleanPath.endsWith('.mpd');
       const meta: ProbeMetadata = {
         originalUrl,
         finalUrl: originalUrl,
         resolvedRequestHeaders: requestHeaders,
         totalSize: -1,
         acceptsRanges: false,
-        contentType: 'application/vnd.apple.mpegurl',
-        isHls: true,
+        contentType: isDash ? 'application/dash+xml' : 'application/vnd.apple.mpegurl',
+        isHls: !isDash,
+        isDash,
         probedAt: now,
       };
       this.probeCache.set(originalUrl, meta);
@@ -508,6 +513,9 @@ export class ByteRangeAccelerator {
     const isHls =
       rawCt.includes('mpegurl') ||
       finalUrl.split('?')[0].toLowerCase().endsWith('.m3u8');
+    const isDash =
+      !isHls &&
+      (rawCt.includes('dash+xml') || finalUrl.split('?')[0].toLowerCase().endsWith('.mpd'));
 
     let totalSize = -1;
     let acceptsRanges = false;
@@ -551,6 +559,7 @@ export class ByteRangeAccelerator {
       etag: res.headers['etag'] as string | undefined,
       lastModified: res.headers['last-modified'] as string | undefined,
       isHls,
+      isDash,
       probedAt: now,
     };
 
@@ -574,7 +583,7 @@ export class ByteRangeAccelerator {
     requestHeaders: Record<string, string> = {},
     responseHeaders: Record<string, string> = {},
     filenameHint?: string
-  ): Promise<'HANDLED' | 'DELEGATE_HLS'> {
+  ): Promise<'HANDLED' | 'DELEGATE_HLS' | 'DELEGATE_DASH'> {
     const abortController = new AbortController();
     const onClientClose = () => {
       if (!abortController.signal.aborted) {
@@ -597,6 +606,11 @@ export class ByteRangeAccelerator {
         req.removeListener('close', onClientClose);
         res.removeListener('close', onClientClose);
         return 'DELEGATE_HLS';
+      }
+      if (meta.isDash) {
+        req.removeListener('close', onClientClose);
+        res.removeListener('close', onClientClose);
+        return 'DELEGATE_DASH';
       }
 
       const rangeHeader = req.headers['range'] as string | undefined;
