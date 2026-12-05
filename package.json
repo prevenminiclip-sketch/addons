@@ -7,6 +7,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "dev": "tsc -w",
+    "test": "tsc && node dist/test-movy-probe.js",
     "test:cli": "tsc && node dist/test.js"
   },
   "keywords": [
